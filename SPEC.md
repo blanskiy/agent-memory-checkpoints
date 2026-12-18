@@ -7,7 +7,7 @@
 | Version | 1.1 draft |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
 | Date | 2026-12-18 |
-| License | This document: CC BY 4.0. Code: MIT. |
+| License | This document: CC BY 4.0. Code: Apache 2.0. |
 | DOI | v1.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
 | Reference implementation | `amc.py` in this repo |
 | Example integration | ICM, the Interpreted Context Methodology by Jake Van Clief |
@@ -17,7 +17,8 @@ The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
 **New in 1.1.** The JSON ledger is now the source of truth, and `checkpoint.md` is generated
 from it. The ledger is split by topic, so an agent loads only what it needs. Every fact has a
 stable id and a hash. Each checkpoint is incremental: the model writes only a short list of
-changes (a delta), never the whole state. Section 15 covers moving from 1.0.
+changes (a delta), never the whole state. A `redact` op removes personal or secret text while
+keeping the fact and its history (section 6.1). Section 15 covers moving from 1.0.
 
 **What AMC is.** AMC is a standalone protocol for agent memory. It defines a ledger,
 checkpoints, verification and a human gate. It works for any agent that keeps memory in files,
@@ -107,6 +108,7 @@ like partition pruning in a data lake.
 | `superseded_by` | For a superseded fact: the id of the fact that replaced it. |
 | `reason` | Required for superseded and dropped facts. |
 | `hash` | First 16 hex characters of SHA-256 over the canonical JSON of `topic`, `key`, `value`, `status`. |
+| `redacted`, `redacted_in`, `redact_reason` | Set by a `redact` op: `true`, the checkpoint version, and why. |
 
 A topic MUST have at most one active fact per key. So "what is true now" is never ambiguous.
 
@@ -123,11 +125,31 @@ One hash compare tells a reader, or a cache, whether anything changed.
 
 ## 6. Fact rules
 
-1. **Keep every fact.** A fact is never removed. Only its status changes.
+1. **Keep every fact.** A fact is never removed. Only its status changes. The one exception is
+   `redact` (6.1): it removes a fact's text, never the fact.
 2. A new value for a key makes a new fact. The old one becomes `superseded`, with
    `superseded_by` and a `reason`. History is kept, and the active value is always one line.
 3. A fact that no longer matters is `dropped`, with a `reason`.
 4. Only the tool writes the ledger. People and models write deltas.
+
+### 6.1 Redaction
+
+"Never delete" is good for audit, but laws such as GDPR give people the right to have their
+data erased. Secrets can also land in memory by mistake. `redact` handles both.
+
+- The fact stays, with its id, key, sources and history. Its `value` becomes `[redacted]`.
+- It gets `redacted: true`, `redacted_in` (the version) and `redact_reason`.
+- An active fact that is redacted becomes `dropped`. A superseded or dropped fact keeps its status.
+- Its hash is recomputed. The old hash is not kept, because a short hash of a short value can be
+  guessed.
+- The tool removes the redacted text, and any extra strings listed in `also`, from every text field
+  of the live ledger and from every text file in `_archive/`. This is the one time AMC overwrites
+  old files. It still never deletes a file.
+- `changes.md` names the fact, never the removed text.
+
+Redaction matches exact text. A note may say the same thing in other words. The reviewer MUST
+check the archive for other forms and list them in `also`. Keys and topic names are never
+redacted, so they MUST NOT hold personal data or secrets.
 
 ## 7. The checkpoint step: write a delta
 
@@ -141,6 +163,7 @@ notes, then writes `_checkpoint_draft/delta.jsonl`. One operation per line:
 | `update` | topic, key, value, source, reason | New fact. The old active fact is superseded. |
 | `drop` | topic, key, source, reason | The active fact is dropped |
 | `skip` | source, reason | A note with no lasting facts, like a standup |
+| `redact` | id, source, reason, also (optional list) | Removes a fact's text everywhere. See 6.1. |
 
 Every new note MUST appear in the `source` of at least one op. `skip` makes "nothing to keep"
 an explicit, reviewable choice. The model never rewrites old facts, so it cannot lose them.
@@ -156,7 +179,9 @@ checks:
 1. The current ledger is intact: every fact, topic and ledger hash matches.
 2. Every op has the fields it needs, and topics and keys are valid names.
 3. `add` only on free keys. `update` and `drop` only on active keys. `update` changes the value.
-4. `update`, `drop` and `skip` have a reason.
+4. `update`, `drop`, `skip` and `redact` have a reason.
+   `redact` names an existing fact that is not already redacted, and each `also` string has at
+   least 3 characters.
 5. Every source is a new note, and every new note is a source.
 6. At most one active fact per key, after the change.
 7. The generated `checkpoint.md` fits the token budget.
@@ -170,7 +195,7 @@ Errors come back as a list, so an agent can fix its delta and try again.
 | Risk | When | What the reviewer does |
 |---|---|---|
 | `low` | Only `topic`, `add` and `skip` ops | A quick look is enough |
-| `review` | Any `update` or `drop` | Read each of those lines |
+| `review` | Any `update`, `drop` or `redact` | Read each of those lines |
 
 The reviewer reads `changes.md`, which is usually a few lines. When happy, they promote with
 their name. An automated run MAY promote, but it MUST say so in `approved_by`, for example
@@ -183,6 +208,8 @@ Promote runs verify again, then:
 2. Moves the applied notes, the delta and `changes.md` to `_archive/vN/`.
 3. Rewrites only the touched topic files, then the manifest, and stamps the gate.
 4. Regenerates `checkpoint.md`.
+
+If the delta has a `redact`, promote then removes the redacted text from the archive (6.1).
 
 Promote moves and copies. It MUST NOT delete. Untouched topic files stay byte for byte the
 same. Each `_archive/vN/delta.jsonl` is one entry in the change log, so the ledger can be
@@ -290,6 +317,8 @@ the old fact ids as keys. The old files move to `_archive/v1.0/`.
 - Verify checks structure, not truth. A wrong value can still pass. The gate is the guard.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
 - Token counts are estimates. One writer per folder is assumed.
+- Redaction matches exact text. Rewordings in old notes need the reviewer's help (6.1).
+  Copies outside the folder, such as Git history or backups, are out of AMC's reach.
 - To be measured on a benchmark (run on Azure Databricks, but the method does not depend on it): tokens, cost, accuracy and stale-fact errors for a
   growing folder, a plain summary, AMC 1.0, the full AMC 1.1 view and AMC 1.1 topic slices.
 

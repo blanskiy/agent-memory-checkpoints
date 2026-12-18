@@ -203,5 +203,58 @@ class AmcTest(unittest.TestCase):
         self.assertTrue((folder / "_archive" / "v1.0" / "checkpoint.json").exists())
 
 
+    # --- redact ---
+
+    def promote_then_note(self, text="Erasure request from the data owner, ticket 42."):
+        ok, errors, _ = amc.promote(self.out, "Tester")
+        self.assertTrue(ok, errors)
+        (self.out / "0006-erasure.md").write_text(text, encoding="utf-8")
+
+    def test_redact_removes_value_everywhere_but_keeps_the_fact(self):
+        self.promote_then_note()
+        write_delta(self.out, [{"op": "redact", "id": "F0002", "source": ["0006-erasure.md"],
+                                "reason": "Erasure request, ticket 42."}])
+        ok, errors, report = amc.verify(self.out)
+        self.assertTrue(ok, errors)
+        self.assertIn("Risk: **review**", report)
+        self.assertIn("## Redacted (1)", report)
+        self.assertNotIn("DeepSeek", report)
+        ok, errors, msg = amc.promote(self.out, "Tester")
+        self.assertTrue(ok, errors)
+        self.assertIn("Redacted text removed", msg)
+        led = amc.Ledger.load(self.out)
+        self.assertEqual(led.integrity_errors(), [])
+        f = next(f for f in led.all_facts() if f["id"] == "F0002")
+        self.assertEqual((f["value"], f["status"], f["redacted"]), ("[redacted]", "superseded", True))
+        self.assertEqual(len(led.all_facts()), 5)  # the fact is still there
+        for path in self.out.rglob("*"):
+            if path.is_file():
+                self.assertNotIn("DeepSeek", path.read_text(encoding="utf-8"), path)
+
+    def test_redact_active_fact_drops_it_and_scrubs_extra_text(self):
+        self.promote_then_note()
+        fid = amc.Ledger.load(self.out).active("budget", "monthly_compute_cap")["id"]
+        write_delta(self.out, [{"op": "redact", "id": fid, "source": ["0006-erasure.md"],
+                                "reason": "Not ours to keep.", "also": ["100 USD"]}])
+        ok, errors, _ = amc.promote(self.out, "Tester")
+        self.assertTrue(ok, errors)
+        f = next(f for f in amc.Ledger.load(self.out).all_facts() if f["id"] == fid)
+        self.assertEqual(f["status"], "dropped")
+        self.assertNotIn("monthly_compute_cap**: 100", (self.out / "checkpoint.md").read_text(encoding="utf-8"))
+        for path in (self.out / "_archive").rglob("*"):
+            if path.is_file():
+                self.assertNotIn("100 USD", path.read_text(encoding="utf-8"), path)
+
+    def test_redact_checks(self):
+        self.promote_then_note()
+        write_delta(self.out, [{"op": "redact", "id": "F0999", "source": ["0006-erasure.md"],
+                                "reason": "x"}])
+        self.expect_error("existing fact")
+        write_delta(self.out, [{"op": "redact", "id": "F0002", "source": ["0006-erasure.md"]}])
+        self.expect_error("redact needs a reason")
+        write_delta(self.out, [{"op": "redact", "id": "F0002", "source": ["0006-erasure.md"],
+                                "reason": "x", "also": ["a"]}])
+        self.expect_error("at least 3 characters")
+
 if __name__ == "__main__":
     unittest.main()
