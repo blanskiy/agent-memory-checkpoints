@@ -10,8 +10,9 @@ AMC keeps them small. This folder shows how to add it. Nothing in ICM itself cha
 2. Copy `_checkpoint/` into each project (or into your project template).
 3. In each stage `CONTEXT.md`, under Inputs, add the read rule:
 
-   > Read `output/checkpoint.md` first if it exists. Then read only the numbered
-   > files after its `covers_through`. Never load `output/_archive/`.
+   > Read `output/ledger/_manifest.json`. Load only the topics this stage needs
+   > (`python _tools/amc.py view output --topic <name>`). Then read only the numbered
+   > notes after `covers_through`. Never load `output/_archive/`.
 
 4. In the project `AGENTS.md` routing table, add one row:
 
@@ -19,7 +20,8 @@ AMC keeps them small. This folder shows how to add it. Nothing in ICM itself cha
    |---|---|---|
    | `amc.py status` says due | `_checkpoint/CONTEXT.md` | Check (human gate) |
 
-5. Name new stage outputs `NNNN-short-name.md`.
+5. Run `python _tools/amc.py init <stage>/output` once per stage.
+6. Name new stage outputs `NNNN-short-name.md`.
 
 The checkpoint is a helper stage. It has one job, writes a draft, and stops at a human gate.
 That fits ICM's own rules: one stage, one job, plain text, and every output is an edit surface.

@@ -4,14 +4,19 @@
 
 | | |
 |---|---|
-| Version | 1.0 draft |
+| Version | 1.1 draft |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
 | Date | 2026-12-18 |
 | License | This document: CC BY 4.0. Code: MIT. |
-| DOI | [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
+| DOI | v1.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
 | Reference implementation | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
 The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
+
+**New in 1.1.** The JSON ledger is now the source of truth, and `checkpoint.md` is generated
+from it. The ledger is split by topic, so an agent loads only what it needs. Every fact has a
+stable id and a hash. Each checkpoint is incremental: the model writes only a short list of
+changes (a delta), never the whole state. Section 15 covers moving from 1.0.
 
 ---
 
@@ -22,224 +27,247 @@ The folder grows. After a few weeks the agent either reads everything, which cos
 hurts quality, or reads a summary it wrote itself, which slowly loses or bends facts.
 
 Both failures are known. Long context degrades answers. LLM-rewritten memory drifts and drops
-facts (see section 12). What is missing is a simple, open, file-based rule set that keeps the
-folder small for the agent, keeps every fact for the human, and lets a person approve each
-roll-up.
+facts (see section 13). What is missing is a simple, open, file-based rule set that keeps the
+agent's load small, keeps every fact for the human, and lets a person approve each change.
 
-AMC is that rule set. It borrows one idea from table formats like Delta Lake: write small
-commit files, then roll them up into a checkpoint. AMC adds two things a data table does not
-need. The checkpoint is written for an LLM and a human to read. And a human approves it.
+AMC is that rule set. It borrows from table formats like Delta Lake: small commit files, a
+log of changes, and periodic checkpoints. It adds what a data table does not need. The
+changes are written by a model, so a script checks them and a human approves them.
 
 ## 2. Terms
 
 | Term | Meaning |
 |---|---|
 | Memory folder | A folder an agent writes notes into, over time. In ICM, a stage's `output/`. |
-| Commit file | One note, named `NNNN-short-name.md`. Four digits, counting up. Never edited after it is written. |
-| Checkpoint | `checkpoint.md` plus `checkpoint.json`. The current state of the folder. |
-| Fact | One line of state in `checkpoint.json`, with an id, a status and its source files. |
-| Draft | The next checkpoint, waiting in `_checkpoint_draft/`. |
-| Archive | `_archive/vN/`. Commit files already rolled into checkpoint N. Never deleted. |
-| Gate | The human approval that turns a draft into the live checkpoint. |
+| Note | One commit file, named `NNNN-short-name.md`. Four digits, counting up. Never edited. |
+| Ledger | `ledger/`: one JSONL file per topic plus `_manifest.json`. The source of truth. |
+| Topic | A named slice of the ledger, like `finance` or `regions`. One file. |
+| Fact | One line in a topic file: a key, a value, a status, its sources and a hash. |
+| Delta | `delta.jsonl`: the changes the new notes make to the ledger. |
+| View | Markdown generated from the ledger. `checkpoint.md` is the full view. |
+| Archive | `_archive/vN/`. Notes and deltas already applied in checkpoint N. Never deleted. |
+| Gate | The approval that applies a delta and makes a new checkpoint live. |
 
 ## 3. Folder layout
 
 ```
 memory-folder/
-  checkpoint.md         current state. Read first.
-  checkpoint.json       the same facts as a list, for scripts
-  0012-fix-joins.md     commit files newer than the checkpoint
-  0013-add-tests.md
-  _checkpoint_draft/    the next checkpoint, waiting for approval
-  _archive/v3/          files rolled into checkpoint v3, plus the old checkpoint
+  ledger/
+    _manifest.json       version, covers_through, topics, hashes
+    evaluation.jsonl     one fact per line
+    budget.jsonl
+  checkpoint.md          generated view of all active facts. Never edited by hand.
+  0012-fix-joins.md      notes newer than the checkpoint
+  0013-standup.md
+  _checkpoint_draft/
+    delta.jsonl          the next change set, waiting for the gate
+  _archive/v3/           notes, delta, change report and old topic files of checkpoint v3
 ```
-
-A memory folder with no checkpoint yet is valid. It is just a list of commit files.
 
 ## 4. The read rule
 
-This is the heart of AMC. Every agent that reads a memory folder MUST follow it.
+Every agent that reads a memory folder MUST follow it.
 
-> Read `checkpoint.md` first, if it exists. Then read only the commit files numbered after
-> its `covers_through`. Never load `_archive/` or `_checkpoint_draft/`.
+> Read `ledger/_manifest.json`. Pick the topics the task needs. Load only those topics'
+> active facts, from `ledger/<topic>.jsonl` or as a view (`amc.py view --topic`). Then read the
+> notes numbered after `covers_through`. Never load `_archive/` or `_checkpoint_draft/`.
 
-So the agent reads one small file plus a short tail. The cost stays flat as the folder grows.
-The archive is for humans, audits and repairs.
+An agent that cannot choose topics MAY read `checkpoint.md` instead. Either way its load stays
+flat as the folder grows, and with topics it shrinks to the slice the task needs. This works
+like partition pruning in a data lake.
 
-## 5. Checkpoint format
+## 5. The ledger
 
-### 5.1 checkpoint.json
+### 5.1 A fact
 
 ```json
-{
-  "amc": "1.0",
-  "version": 3,
-  "covers_through": 11,
-  "token_budget": 6000,
-  "approved_by": "Bruce",
-  "approved_on": "2026-12-18",
-  "facts": [
-    {"id": "F001", "text": "Judge model is Qwen 3.5.", "status": "active",
-     "source": ["0003-models.md"]},
-    {"id": "F002", "text": "Judge model is DeepSeek.", "status": "superseded",
-     "source": ["0001-plan.md"], "superseded_by": "F001",
-     "reason": "DeepSeek is not offered in the workspace."}
-  ]
-}
+{"id": "F0004", "topic": "evaluation", "key": "judge_model", "value": "Qwen 3.5",
+ "status": "active", "source": ["0003-models.md"], "version": 2, "hash": "1c0e..."}
 ```
 
 | Field | Rule |
 |---|---|
-| `version` | Starts at 1. Each new checkpoint is the old one plus 1. |
-| `covers_through` | Number of the newest commit file rolled into this checkpoint. |
-| `token_budget` | Upper size for `checkpoint.md`. Tokens are estimated as characters / 4. |
-| `approved_by`, `approved_on` | Set at the gate. Empty in a draft. |
-| `facts[].id` | `F` plus digits. Never reused. |
-| `facts[].status` | `active`, `superseded` or `dropped`. |
-| `facts[].source` | One or more commit file names the fact comes from. |
-| `superseded_by` | For a superseded fact: the id of the active fact that replaced it. |
-| `reason` | Required when a fact is superseded or dropped. |
+| `id` | `F` plus four or more digits. Given by the tool, never by the model. Never reused. |
+| `topic`, `key` | Lowercase. A key names one thing, like `fiscal_year_start`. |
+| `value` | The fact itself, in plain words. |
+| `status` | `active`, `superseded` or `dropped`. |
+| `source` | The notes it came from. |
+| `version` | The checkpoint that wrote it. |
+| `superseded_by` | For a superseded fact: the id of the fact that replaced it. |
+| `reason` | Required for superseded and dropped facts. |
+| `hash` | First 16 hex characters of SHA-256 over the canonical JSON of `topic`, `key`, `value`, `status`. |
 
-### 5.2 checkpoint.md
+A topic MUST have at most one active fact per key. So "what is true now" is never ambiguous.
 
-Plain prose for the agent and the human. It says what is true now and the decisions behind
-it. It is a state, not a diary. Every active fact MUST be tagged where it is used, like `[F007]`.
-It MUST NOT tag a superseded or dropped fact. It MUST fit the token budget.
+### 5.2 The manifest
+
+```json
+{"amc": "1.1", "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
+ "approved_by": "Bruce", "approved_on": "2026-12-18", "ledger_hash": "…",
+ "topics": {"budget": {"description": "Spend limits", "facts": 1, "active": 1, "hash": "…"}}}
+```
+
+The topic hash covers the hashes of all its facts. The ledger hash covers all topic hashes.
+One hash compare tells a reader, or a cache, whether anything changed.
 
 ## 6. Fact rules
 
-1. **Keep every fact.** A fact is never removed from `checkpoint.json`. Only its status changes.
-2. A new fact gets the next free id and its source file.
-3. A fact that changed keeps its id. Its text changes and the new source is added.
-4. A fact that is no longer true is `superseded`, with `superseded_by` and a `reason`.
-5. A fact that no longer matters is `dropped`, with a `reason`.
+1. **Keep every fact.** A fact is never removed. Only its status changes.
+2. A new value for a key makes a new fact. The old one becomes `superseded`, with
+   `superseded_by` and a `reason`. History is kept, and the active value is always one line.
+3. A fact that no longer matters is `dropped`, with a `reason`.
+4. Only the tool writes the ledger. People and models write deltas.
 
-Rule 1 is what stops slow memory loss. The prose in `checkpoint.md` can be short.
-The ledger in `checkpoint.json` keeps the full record.
+## 7. The checkpoint step: write a delta
 
-## 7. The checkpoint step
+The checkpoint is incremental. The model, or a person, reads the topics it needs and the new
+notes, then writes `_checkpoint_draft/delta.jsonl`. One operation per line:
 
-The roll-up is a separate step with one job. An LLM MAY do it. It MUST follow this contract.
+| Op | Fields | Effect |
+|---|---|---|
+| `topic` | topic, description | Creates a topic |
+| `add` | topic, key, value, source | New fact. Fails if the key already has an active fact. |
+| `update` | topic, key, value, source, reason | New fact. The old active fact is superseded. |
+| `drop` | topic, key, source, reason | The active fact is dropped |
+| `skip` | source, reason | A note with no lasting facts, like a standup |
 
-**When.** A checkpoint is due when the commit files after `covers_through` reach a file count
-or a token count. Defaults: 10 files or about 8,000 tokens. A person MAY also ask for one.
+Every new note MUST appear in the `source` of at least one op. `skip` makes "nothing to keep"
+an explicit, reviewable choice. The model never rewrites old facts, so it cannot lose them.
 
-**Inputs.** The current checkpoint, if any. The commit files after `covers_through`, oldest
-first. Nothing else. Not the archive, not other folders.
-
-**Process.**
-1. Start from the old facts list.
-2. Apply the fact rules in section 6 for each new file.
-3. Write the new `checkpoint.md` within the token budget, tagging each active fact.
-4. Set `version` to old plus 1 and `covers_through` to the newest file read.
-
-**Output.** `checkpoint.md` and `checkpoint.json` in `_checkpoint_draft/`. The step MUST NOT
-touch anything else.
+**When.** A checkpoint is due when the new notes reach a file count or a token count.
+Defaults: 10 notes or about 8,000 tokens.
 
 ## 8. Verify
 
-A script, not the LLM, checks the draft. A draft MUST pass all checks before the gate.
+A script, not the model, checks the delta. It applies the delta to a copy of the ledger and
+checks:
 
-1. `version` is the old version plus 1.
-2. `covers_through` is the newest pending commit file.
-3. Every commit file rolled up is the source of at least one fact.
-4. No fact from the old checkpoint is missing.
-5. Every fact has a valid id, text, status and source.
-6. Every superseded or dropped fact has a reason.
-7. Every `superseded_by` points to an active fact.
-8. Every active fact is tagged in `checkpoint.md`, and every tag is a real active fact.
-9. `checkpoint.md` fits the token budget.
+1. The current ledger is intact: every fact, topic and ledger hash matches.
+2. Every op has the fields it needs, and topics and keys are valid names.
+3. `add` only on free keys. `update` and `drop` only on active keys. `update` changes the value.
+4. `update`, `drop` and `skip` have a reason.
+5. Every source is a new note, and every new note is a source.
+6. At most one active fact per key, after the change.
+7. The generated `checkpoint.md` fits the token budget.
 
-The script then writes `changes.md` by comparing the old and new JSON. It lists facts added,
-changed, superseded and dropped. The LLM does not write this report, so it cannot hide a change.
+The script writes `changes.md` from the data: new topics, added, updated (old and new value),
+dropped and skipped notes. The model does not write this report, so it cannot hide a change.
+Errors come back as a list, so an agent can fix its delta and try again.
 
-## 9. Risk levels and the human gate
+## 9. Risk levels and the gate
 
-`changes.md` sets one risk level.
-
-| Risk | When | What the person does |
+| Risk | When | What the reviewer does |
 |---|---|---|
-| `low` | Only new facts were added | A quick look is enough |
-| `review` | Any fact changed, was superseded or was dropped | Read each of those facts |
+| `low` | Only `topic`, `add` and `skip` ops | A quick look is enough |
+| `review` | Any `update` or `drop` | Read each of those lines |
 
-The person reads `changes.md`, not the whole checkpoint. When happy, they promote the draft
-and their name is written into `approved_by`. An implementation MAY let `low` drafts pass
-without a person, but it MUST record that in `approved_by` (for example `auto-low`).
+The reviewer reads `changes.md`, which is usually a few lines. When happy, they promote with
+their name. An automated run MAY promote, but it MUST say so in `approved_by`, for example
+`auto (benchmark run, no human review)`.
 
-## 10. Promote and archive
+## 10. Promote
 
 Promote runs verify again, then:
-1. Moves the rolled-up commit files to `_archive/vN/`.
-2. Moves the old checkpoint files to `_archive/vN/` as `previous-checkpoint.*`.
-3. Puts the new checkpoint in place and stamps `approved_by` and `approved_on`.
-4. Saves `changes.md` in `_archive/vN/`.
+1. Copies the manifest and every touched topic file to `_archive/vN/` as `previous-*`.
+2. Moves the applied notes, the delta and `changes.md` to `_archive/vN/`.
+3. Rewrites only the touched topic files, then the manifest, and stamps the gate.
+4. Regenerates `checkpoint.md`.
 
-Promote moves files. It MUST NOT delete them. Any checkpoint can be rebuilt or checked
-from the archive.
+Promote moves and copies. It MUST NOT delete. Untouched topic files stay byte for byte the
+same. Each `_archive/vN/delta.jsonl` is one entry in the change log, so the ledger can be
+replayed from version 1, just like a table log.
 
 ## 11. Conformance levels
 
 | Level | Name | Requires |
 |---|---|---|
-| 1 | AMC Layout | Sections 3 and 4: numbered commit files, a checkpoint, the read rule |
-| 2 | AMC Ledger | Level 1 plus sections 5, 6 and 8: fact ledger, keep every fact, scripted verify |
-| 3 | AMC Gated | Level 2 plus sections 9 and 10: risk level, human gate, archive |
+| 1 | AMC Layout | Numbered notes, a checkpoint, the read rule (sections 3 and 4) |
+| 2 | AMC Ledger | Level 1 plus the topic ledger, hashes, fact rules, deltas and scripted verify (5 to 8) |
+| 3 | AMC Gated | Level 2 plus risk levels, the gate and the archive (9 and 10) |
 
-A tool can say "AMC Level 2" so users know what it does.
+## 12. On Databricks
 
-## 12. Prior art, and what is new
+The ledger is shaped like a table on purpose. Each topic file maps to rows of one Delta table
+partitioned by `topic`. A delta maps to a `MERGE` (insert new facts, update the status of old
+ones). `version` maps to table versions, so time travel shows memory at any checkpoint. Agents
+can query only the partitions they need, and Unity Catalog can govern who reads which topic.
+The file format stays the source for agents that run outside Databricks.
+
+## 13. Prior art, and what is new
 
 The core idea of rolling a log into a snapshot is old. AMC does not claim it.
 
 - **Event sourcing with snapshots.** Classic software pattern. Replay a log, save snapshots.
-- **Delta Lake transaction log.** JSON commit files plus periodic checkpoints. The direct
-  inspiration for the folder layout. AMC is not affiliated with Delta Lake.
+- **Delta Lake transaction log.** JSON commit files plus periodic checkpoints. The model for
+  AMC's layout. AMC is not affiliated with Delta Lake.
 - **ICM, Van Clief and McDermott, arXiv:2603.16021.** Folder-based, staged context for agents.
   AMC was designed as an extension to ICM's per-stage `output/` folders.
-- **Git Context Controller, arXiv:2508.00031.** Manages agent context with git-like commits
-  and branches.
+- **Git Context Controller, arXiv:2508.00031.** Agent context managed with git-like commits.
 - **ESAA, arXiv:2602.23193.** Event sourcing for LLM software agents.
 - **PROJECTMEM, arXiv:2606.12329.** A local, event-sourced memory layer for coding agents,
   with a projected summary.
 - **Useful Memories Become Faulty When Continuously Updated by LLMs, arXiv:2605.12978.**
-  Shows LLM-consolidated memory degrades. Supports keeping raw notes and gating consolidation.
-- **Filesystem-Based Memory for LLM Agents, arXiv:2607.26637.** Finds agents drop facts when
-  they reorganize memory files, and that a keep-every-fact rule helps.
+  LLM-consolidated memory degrades. Supports keeping raw notes and gating consolidation.
+- **Filesystem-Based Memory for LLM Agents, arXiv:2607.26637.** Agents drop facts when they
+  reorganize memory files. A keep-every-fact rule helps.
 - **Recent work on stale derived memory**, such as DUNE (arXiv:2612.03740) and Revision-Ready
-  Memory (arXiv:2612.16362). These study how summaries go stale when facts change.
+  Memory (arXiv:2612.16362).
 - **Product features.** Context compaction in agent products, and execution checkpointers in
-  agent frameworks such as LangGraph. The latter save run state, not curated memory.
+  frameworks such as LangGraph. Those save run state, not curated, reviewed memory.
 
-**What AMC adds** is the combination, written as a small open protocol for plain files:
+**What AMC adds.** Each item exists somewhere in parts. AMC is the first open protocol we
+know of that puts them together for plain-file agent memory, with a reference tool:
 
-1. A read rule that keeps the agent's load flat as memory grows.
-2. A fact ledger where nothing is ever removed, only re-statused with a reason.
-3. Verification by a script, not by the model that wrote the summary.
-4. A change report built from data, with a risk level, so a human can review in a minute.
-5. A human gate before the new state goes live, and an archive that is never deleted.
-6. Conformance levels, so tools can adopt it step by step.
+1. **The model writes deltas, never state.** It proposes a few `add`, `update`, `drop` or `skip`
+   lines. Old facts are out of its reach, so rewrite loss cannot happen by design.
+2. **A keyed ledger with one active value per key.** Stale facts cannot sit next to new ones.
+   History stays as superseded rows with a reason.
+3. **Content hashes at three levels**: fact, topic and ledger. Hand edits and drift are caught,
+   and caches know when to refresh.
+4. **Topic partitions with a read rule.** The agent loads only the slices a task needs.
+5. **Every note is accounted for.** Each note feeds a fact or an explicit, reasoned skip.
+6. **Script-built change report with a risk level**, so a human gate takes a minute, and an
+   automated gate is labeled as such.
+7. **Replayable change log.** Archived deltas rebuild any past version, like a table log.
+8. **Conformance levels and a Delta table mapping**, so tools and data platforms can adopt it
+   step by step.
 
 AMC is model-agnostic and needs no database, vector store or service.
 
-## 13. Reference implementation
+## 14. Reference implementation
 
-- `amc.py`: `status`, `verify` and `promote`. Python standard library only.
-- `examples/icm/`: AMC as a helper stage (`_checkpoint/CONTEXT.md`) in an ICM workspace.
-  ICM is created by Jake Van Clief. This repo only adds the checkpoint stage.
-- `examples/sample/`: a small memory folder to try the commands on.
+`amc.py` (Python standard library only):
 
-## 14. Limits and open questions
+| Command | Python function | Does |
+|---|---|---|
+| `status` | | Says whether a checkpoint is due, with tokens per topic |
+| `verify` | `verify(folder)` returns `(ok, errors, changes_md)` | Checks the delta |
+| `promote --by NAME` | `promote(folder, by)` returns `(ok, errors, message)` | Applies it. Never prompts. |
+| `view --topic T` | `view(folder, topics)` returns markdown | A topic slice, sorted and stable |
+| `render` | | Regenerates `checkpoint.md` |
+| `init`, `migrate` | | New ledger, or convert a 1.0 folder |
 
-- The LLM can still write a weak `checkpoint.md`. Verify checks structure, not truth.
-  The human gate and the ledger are the guard.
-- Token counts are estimates.
-- One writer per folder is assumed. Many agents writing at once is out of scope.
-- To be measured: tokens read, cost, answer quality and stale-fact errors, growing folder
-  versus AMC, on a Databricks benchmark. Results will be published as a separate report.
+`examples/icm/` shows AMC as a helper stage in an ICM workspace. `examples/sample/` is a small
+folder with a delta waiting.
 
-## 15. How to cite
+## 15. From 1.0 to 1.1
+
+In 1.0 the model rewrote `checkpoint.json` and `checkpoint.md` each time, and the script
+checked that nothing was lost. In 1.1 the model writes only a delta, and the markdown is
+generated. `amc.py migrate` turns a 1.0 `checkpoint.json` into a ledger with one topic, using
+the old fact ids as keys. The old files move to `_archive/v1.0/`.
+
+## 16. Limits and open questions
+
+- Verify checks structure, not truth. A wrong value can still pass. The gate is the guard.
+- Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
+- Token counts are estimates. One writer per folder is assumed.
+- To be measured on a Databricks benchmark: tokens, cost, accuracy and stale-fact errors for a
+  growing folder, a plain summary, AMC 1.0, the full AMC 1.1 view and AMC 1.1 topic slices.
+
+## 17. How to cite
 
 > Bruce Lanskiy. *AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory.*
-> Specification v1.0, 2026. https://doi.org/10.5281/zenodo.25389434
+> Specification, 2026. https://doi.org/10.5281/zenodo.25389434
 
 Delta Lake is a trademark of the Linux Foundation. ICM is the work of Jake Van Clief.

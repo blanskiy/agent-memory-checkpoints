@@ -10,11 +10,11 @@ Read it all and you pay in tokens and quality. Let the model summarize it and fa
 AMC is a small, open rule set for that. It works with plain files and any model.
 
 - The agent writes small numbered notes: `0012-fix-joins.md`.
-- Now and then they are rolled up into a checkpoint: `checkpoint.md` for reading, `checkpoint.json` as a fact ledger.
-- The agent reads the checkpoint plus the few newer notes. Its load stays flat.
-- No fact is ever removed. It is only marked superseded or dropped, with a reason.
-- A script checks each new checkpoint and writes a change report. A human approves it.
-- Old notes move to `_archive/`. Nothing is deleted.
+- Facts live in a ledger: one JSONL file per topic, each fact with a stable id, a key, a value and a hash.
+- Now and then the model turns the new notes into a short delta: add, update, drop or skip. It never rewrites old facts.
+- A script checks the delta and writes a change report with a risk level. A human approves it.
+- `checkpoint.md` is generated from the ledger. The agent loads only the topics it needs.
+- No fact is ever removed. Old values stay as superseded, with a reason. Old notes move to `_archive/`.
 
 The full spec is in [SPEC.md](SPEC.md).
 
@@ -25,7 +25,10 @@ cp -r examples/sample/output /tmp/amc-demo
 python amc.py status  /tmp/amc-demo
 python amc.py verify  /tmp/amc-demo
 python amc.py promote /tmp/amc-demo --by YourName
+python amc.py view    /tmp/amc-demo --topic budget
 ```
+
+From Python: `import amc`, then `amc.verify(folder)`, `amc.promote(folder, by)` and `amc.view(folder, topics)`.
 
 On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ /E /I` and use `%TEMP%\amc-demo`.
 
@@ -33,9 +36,9 @@ On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ 
 
 | Path | What it is |
 |---|---|
-| `SPEC.md` | The AMC spec, v1.0 |
-| `amc.py` | Reference tool: `status`, `verify`, `promote`. Standard library only. |
-| `examples/sample/` | A tiny memory folder with a draft waiting |
+| `SPEC.md` | The AMC spec, v1.1 draft |
+| `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`. Standard library only. |
+| `examples/sample/` | A tiny memory folder with a delta waiting |
 | `examples/icm/` | How to add AMC to an ICM workspace |
 | `tests/` | `python -m unittest discover tests` |
 
@@ -52,7 +55,7 @@ Prior art and what AMC adds are listed in section 12 of the spec.
 
 ## Status
 
-v1.0 draft. A benchmark on Azure Databricks (growing folder versus AMC: tokens, cost, accuracy, stale facts) is in progress.
+v1.0 is released (DOI above). v1.1, with the topic ledger and deltas, is a draft on main. A benchmark on Azure Databricks (growing folder versus AMC: tokens, cost, accuracy, stale facts) is in progress.
 
 ## License
 

@@ -1,0 +1,24 @@
+{
+  "amc": "1.1",
+  "version": 1,
+  "covers_through": 2,
+  "next_id": 4,
+  "token_budget": 1000,
+  "approved_by": "Bruce",
+  "approved_on": "2026-12-18",
+  "ledger_hash": "a36338e18a030688",
+  "topics": {
+    "data": {
+      "description": "Where the questions and tables come from",
+      "facts": 1,
+      "active": 1,
+      "hash": "f9042fe989b13be2"
+    },
+    "evaluation": {
+      "description": "How answers are tested and graded",
+      "facts": 2,
+      "active": 2,
+      "hash": "03ce9720ca8b3791"
+    }
+  }
+}

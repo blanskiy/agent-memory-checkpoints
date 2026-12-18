@@ -1,0 +1,2 @@
+{"hash":"4e692b93e1f6040e","id":"F0001","key":"design","source":["0001-plan.md"],"status":"active","topic":"evaluation","value":"Compare a staged agent with a single-prompt agent on 40 questions.","version":1}
+{"hash":"2abea3710db7a0ed","id":"F0002","key":"judge_model","source":["0001-plan.md"],"status":"active","topic":"evaluation","value":"DeepSeek","version":1}

@@ -1,0 +1,11 @@
+{
+  "amc": "1.1",
+  "version": 0,
+  "covers_through": 0,
+  "next_id": 1,
+  "token_budget": 1000,
+  "approved_by": "",
+  "approved_on": "",
+  "ledger_hash": "e3b0c44298fc1c14",
+  "topics": {}
+}

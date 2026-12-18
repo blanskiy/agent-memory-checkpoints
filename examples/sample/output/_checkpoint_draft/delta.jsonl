@@ -1,0 +1,4 @@
+{"op":"update","topic":"evaluation","key":"judge_model","value":"Qwen 3.5","source":["0003-models.md"],"reason":"DeepSeek is not offered in the workspace."}
+{"op":"topic","topic":"budget","description":"Spend limits"}
+{"op":"add","topic":"budget","key":"monthly_compute_cap","value":"100 USD a month for compute.","source":["0004-budget.md"]}
+{"op":"skip","source":["0005-standup.md"],"reason":"Status update, no lasting facts."}
