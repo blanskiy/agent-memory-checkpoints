@@ -2,6 +2,8 @@
 
 **Delta-style checkpoints for agent memory.**
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25389434.svg)](https://doi.org/10.5281/zenodo.25389434)
+
 Agents that keep memory in files have a problem. The folder keeps growing.
 Read it all and you pay in tokens and quality. Let the model summarize it and facts slowly go missing.
 
@@ -59,4 +61,4 @@ v1.0 draft. A benchmark on Azure Databricks (growing folder versus AMC: tokens, 
 
 ## Cite
 
-See [CITATION.cff](CITATION.cff), or GitHub's "Cite this repository" button.
+DOI: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). See also [CITATION.cff](CITATION.cff), or GitHub's "Cite this repository" button.

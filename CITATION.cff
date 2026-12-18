@@ -12,6 +12,11 @@ authors:
     family-names: Lanskiy
     alias: blanskiy
 version: "1.0.0"
+doi: "10.5281/zenodo.25389434"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25389434"
+    description: "Zenodo archive of v1.0.0"
 date-released: "2026-12-18"
 license: [MIT, CC-BY-4.0]
 repository-code: "https://github.com/blanskiy/agent-memory-checkpoints"
