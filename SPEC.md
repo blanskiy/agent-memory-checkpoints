@@ -8,6 +8,7 @@
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
 | Date | 2026-12-18 |
 | License | This document: CC BY 4.0. Code: MIT. |
+| DOI | [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
 | Reference implementation | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
 The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
@@ -239,6 +240,6 @@ AMC is model-agnostic and needs no database, vector store or service.
 ## 15. How to cite
 
 > Bruce Lanskiy. *AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory.*
-> Specification v1.0, 2026. https://github.com/blanskiy/agent-memory-checkpoints
+> Specification v1.0, 2026. https://doi.org/10.5281/zenodo.25389434
 
 Delta Lake is a trademark of the Linux Foundation. ICM is the work of Jake Van Clief.
