@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v1.1.
 
-Delta-style checkpoints for agent memory. See SPEC.md.
+Incremental, verified memory checkpoints for AI agents. See SPEC.md.
 
     python amc.py status  <memory_folder> [--max-files 10] [--max-tokens 8000]
     python amc.py verify  <memory_folder>
@@ -709,7 +709,7 @@ def cmd_migrate(out, topic):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory.")
+        description="AMC: Agent Memory Checkpoints. Incremental, verified memory checkpoints for AI agents.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("status", help="say if a checkpoint is due")
     s.add_argument("memory_folder")

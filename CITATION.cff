@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use AMC, please cite it as below."
-title: "AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory"
+title: "AMC: Agent Memory Checkpoints. Incremental, verified memory checkpoints for AI agents"
 abstract: >-
   A standalone, open protocol for agent memory, for any agent that keeps memory
   in files, on any storage. Facts live in a ledger split by topic, each with a

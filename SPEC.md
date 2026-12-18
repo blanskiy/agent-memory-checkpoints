@@ -1,6 +1,6 @@
 # AMC: Agent Memory Checkpoints
 
-**Delta-style checkpoints for agent memory.**
+**Incremental, verified memory checkpoints for AI agents.**
 
 | | |
 |---|---|
@@ -42,8 +42,8 @@ Both failures are known. Long context degrades answers. LLM-rewritten memory dri
 facts (see section 13). What is missing is a simple, open, file-based rule set that keeps the
 agent's load small, keeps every fact for the human, and lets a person approve each change.
 
-AMC is that rule set. It borrows from table formats like Delta Lake: small commit files, a
-log of changes, and periodic checkpoints. It adds what a data table does not need. The
+AMC is that rule set. It uses an old, proven pattern: small change records, kept in order,
+rolled up now and then into an approved checkpoint. It adds what agent memory needs. The
 changes are written by a model, so a script checks them and a human approves them.
 
 ## 2. Terms
@@ -59,6 +59,7 @@ changes are written by a model, so a script checks them and a human approves the
 | View | Markdown generated from the ledger. `checkpoint.md` is the full view. |
 | Archive | `_archive/vN/`. Notes and deltas already applied in checkpoint N. Never deleted. |
 | Gate | The approval that applies a delta and makes a new checkpoint live. |
+| Memory checkpoint | An approved version of the ledger. In this spec "checkpoint" always means this. It is not an execution checkpoint, the saved run state that frameworks such as LangGraph also call a checkpoint. |
 
 ## 3. Folder layout
 
@@ -151,6 +152,20 @@ Redaction matches exact text. A note may say the same thing in other words. The 
 check the archive for other forms and list them in `also`. Keys and topic names are never
 redacted, so they MUST NOT hold personal data or secrets.
 
+**What redact does not remove.** `redact` cleans the live memory folder and its `_archive/`.
+It is not erasure by itself. Copies outside the folder keep the text until they are cleaned too:
+
+- **Git history.** Old commits still hold the text. Removing it means rewriting history
+  (for example with `git filter-repo`) and force-pushing. Clones and forks keep their copies.
+- **Table history.** On a Delta Lake or Iceberg backend, older table versions and data files keep
+  the text, and time travel can show it, until those versions expire and are vacuumed.
+- **Storage features.** Object versioning, soft delete, snapshots and backups keep old copies.
+- **Everything around the agent.** Model provider logs, chat transcripts, caches and any copy an
+  agent or person made.
+
+So a tool MUST NOT describe `redact` as erasure or as GDPR compliance on its own. It is one step
+of an erasure process. The rest depends on where the folder lives.
+
 ## 7. The checkpoint step: write a delta
 
 The checkpoint is incremental. The model, or a person, reads the topics it needs and the new
@@ -237,8 +252,8 @@ can read the ledger. A conforming implementation MUST be able to read and write 
 | Unity Catalog volume, OneLake | As is, as files in the volume or lakehouse. |
 
 **Optional table backend.** The ledger is shaped like a table on purpose, so a lakehouse team
-can also keep it as an open table. Delta Lake is one example: it is open source and readable by
-Spark, DuckDB, Polars and Microsoft Fabric. In that setup each topic file maps to rows of one
+can also keep it as an open table. AMC is compatible with Delta Lake, which is open source and
+readable by Spark, DuckDB, Polars and Microsoft Fabric. In that setup each topic file maps to rows of one
 table partitioned by `topic`. A delta maps to a `MERGE` (insert new facts, update the status of
 old ones). `version` maps to table versions, so time travel shows memory at any checkpoint.
 Agents query only the partitions they need, and a catalog such as Unity Catalog can govern who
@@ -252,8 +267,9 @@ the file format. The files stay the shared language between backends and agents.
 The core idea of rolling a log into a snapshot is old. AMC does not claim it.
 
 - **Event sourcing with snapshots.** Classic software pattern. Replay a log, save snapshots.
-- **Delta Lake transaction log.** JSON commit files plus periodic checkpoints. The model for
-  AMC's layout. AMC is not affiliated with Delta Lake.
+- **Table transaction logs**, as in Delta Lake and Apache Iceberg. Ordered commit files plus
+  periodic checkpoints, for data tables. AMC applies the same pattern to agent memory. AMC is not
+  affiliated with either project.
 - **ICM, Van Clief and McDermott, arXiv:2603.16021.** Folder-based, staged context for agents.
   AMC was first built and tested on ICM's per-stage `output/` folders. AMC itself is independent
   of ICM and works with any file-based agent.
@@ -318,13 +334,14 @@ the old fact ids as keys. The old files move to `_archive/v1.0/`.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
 - Token counts are estimates. One writer per folder is assumed.
 - Redaction matches exact text. Rewordings in old notes need the reviewer's help (6.1).
-  Copies outside the folder, such as Git history or backups, are out of AMC's reach.
+  Copies outside the folder, such as Git history, table history or backups, are out of AMC's
+  reach. Redact is not erasure on its own.
 - To be measured on a benchmark (run on Azure Databricks, but the method does not depend on it): tokens, cost, accuracy and stale-fact errors for a
   growing folder, a plain summary, AMC 1.0, the full AMC 1.1 view and AMC 1.1 topic slices.
 
 ## 17. How to cite
 
-> Bruce Lanskiy. *AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory.*
+> Bruce Lanskiy. *AMC: Agent Memory Checkpoints. Incremental, verified memory checkpoints for AI agents.*
 > Specification, 2026. https://doi.org/10.5281/zenodo.25389434
 
 Delta Lake is a trademark of the Linux Foundation. ICM is the work of Jake Van Clief.
