@@ -16,6 +16,7 @@ a local folder, a Git repo, S3, ADLS or a Unity Catalog volume. A lakehouse tabl
 - A script checks the delta and writes a change report with a risk level. A human approves it.
 - `checkpoint.md` is generated from the ledger. The agent loads only the topics it needs.
 - No fact is ever removed. Old values stay as superseded, with a reason. Old notes move to `_archive/`.
+- Personal data or a leaked secret can be redacted. The fact and its history stay, the text is removed everywhere.
 
 The full spec is in [SPEC.md](SPEC.md).
 
@@ -65,7 +66,8 @@ v1.0 is released (DOI above). v1.1, with the topic ledger and deltas, is a draft
 
 ## License
 
-- Code (`amc.py`, `tests/`, `examples/`): [MIT](LICENSE)
+- Code (`amc.py`, `tests/`, `examples/`): [Apache 2.0](LICENSE). It includes a patent grant, which many companies ask for. See also [NOTICE](NOTICE).
+- v1.0.0 was released under MIT. That release keeps its MIT license. Code from v1.1 on is Apache 2.0.
 - Spec and docs (`SPEC.md`, `README.md`): [CC BY 4.0](LICENSE-SPEC.md). You may reuse them. You must credit the author.
 
 ## Cite

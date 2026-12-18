@@ -22,7 +22,8 @@ writes changes.md. promote applies it for real, after a human gives a name.
 Commit files are named NNNN-short-name.md. Tokens are estimated as characters / 4.
 Standard library only. Exit code 1 means a check failed.
 
-Copyright (c) 2026 Bruce Lanskiy. MIT License.
+Copyright (c) 2026 Bruce Lanskiy. Licensed under the Apache License, Version 2.0.
+See LICENSE and NOTICE.
 """
 import argparse
 import copy
@@ -48,8 +49,10 @@ MANIFEST = "_manifest.json"
 DRAFT = "_checkpoint_draft"
 DELTA = "delta.jsonl"
 STATUSES = ("active", "superseded", "dropped")
-OPS = ("topic", "add", "update", "drop", "skip")
-RISKY_OPS = ("update", "drop")
+OPS = ("topic", "add", "update", "drop", "skip", "redact")
+RISKY_OPS = ("update", "drop", "redact")
+REDACTED = "[redacted]"
+MIN_SCRUB = 3  # shortest extra string a redact may scrub
 
 
 # ---------- small helpers ----------
@@ -124,6 +127,7 @@ class Ledger:
     def __init__(self, manifest, facts):
         self.manifest = manifest          # dict
         self.facts = facts                # topic -> list of fact dicts
+        self.scrub = []                   # text to remove from the archive (redact)
 
     @classmethod
     def empty(cls, budget=6000):
@@ -231,7 +235,7 @@ def apply_delta(ledger, ops, pending, version):
     """
     new = Ledger(copy.deepcopy(ledger.manifest), copy.deepcopy(ledger.facts))
     errors = []
-    report = {"topic": [], "add": [], "update": [], "drop": [], "skip": []}
+    report = {"topic": [], "add": [], "update": [], "drop": [], "skip": [], "redact": [], "scrubbed": []}
     pending_names = {p.name for _, p in pending}
     cited = set()
     touched = set()
@@ -257,6 +261,42 @@ def apply_delta(ledger, ops, pending, version):
 
         if kind == "skip":
             report["skip"].append(op)
+            continue
+
+        if kind == "redact":
+            fid = op.get("id", "")
+            fact = next((f for f in new.all_facts() if f["id"] == fid), None)
+            if fact is None:
+                errors.append(f"{where}: redact needs the id of an existing fact, got '{fid}'")
+                continue
+            if fact.get("redacted"):
+                errors.append(f"{where}: {fid} is already redacted")
+                continue
+            also = op.get("also", [])
+            if isinstance(also, str):
+                also = [also]
+            if not isinstance(also, list) or any(
+                    not isinstance(a, str) or len(a.strip()) < MIN_SCRUB for a in also):
+                errors.append(f"{where}: also must be a list of strings, "
+                              f"each at least {MIN_SCRUB} characters")
+                continue
+            if not str(op.get("reason", "")).strip():
+                continue  # error already recorded above
+            scrub = [fact["value"]] + [a.strip() for a in also]
+            was = fact["status"]
+            fact["value"] = REDACTED
+            fact["redacted"] = True
+            fact["redacted_in"] = version
+            fact["redact_reason"] = op["reason"].strip()
+            fact["source"] = fact["source"] + [s for s in src if s not in fact["source"]]
+            if was == "active":
+                fact["status"] = "dropped"
+                fact["reason"] = fact["redact_reason"]
+            fact["hash"] = fact_hash(fact)
+            report["redact"].append({"id": fid, "topic": fact["topic"], "key": fact["key"],
+                                     "was": was, "reason": fact["redact_reason"],
+                                     "source": src, "scrub": scrub})
+            touched.add(fact["topic"])
             continue
 
         topic = op.get("topic", "")
@@ -327,6 +367,8 @@ def apply_delta(ledger, ops, pending, version):
             report["drop"].append(dict(current))
             touched.add(topic)
 
+    scrub_ledger(new, report, touched)
+
     for name in sorted(pending_names - cited):
         errors.append(f"{name} is not the source of any op. Add a fact or a skip with a reason.")
 
@@ -336,6 +378,34 @@ def apply_delta(ledger, ops, pending, version):
     new.manifest["amc"] = AMC_VERSION
     new.refresh_hashes()
     return new, errors, report, touched
+
+
+def scrub_ledger(ledger, report, touched):
+    """After redacts: remove the redacted text from every text field of every fact.
+
+    A reason or another fact's value can quote the redacted text. Each fact changed
+    this way is listed in the report, so the reviewer sees it.
+    """
+    strings = sorted({s for x in report["redact"] for s in x["scrub"] if s}, key=len, reverse=True)
+    if not strings:
+        return
+    for f in ledger.all_facts():
+        changed = False
+        for field in ("value", "reason", "redact_reason"):
+            text = f.get(field)
+            if not isinstance(text, str):
+                continue
+            new = text
+            for s in strings:
+                new = new.replace(s, REDACTED)
+            if new != text:
+                f[field] = new
+                changed = True
+        if changed:
+            f["hash"] = fact_hash(f)
+            touched.add(f["topic"])
+            report["scrubbed"].append(f["id"])
+    ledger.refresh_hashes()
 
 
 def check_draft(out):
@@ -371,7 +441,7 @@ def check_draft(out):
         errors.append(f"checkpoint.md would be about {md_tokens} tokens, budget is {budget}. "
                       f"Split a topic or drop facts that no longer matter.")
 
-    risky = rep["update"] or rep["drop"]
+    risky = rep["update"] or rep["drop"] or rep["redact"]
     risk = "review" if risky else "low"
     lines = [f"# Changes in checkpoint v{version}", "",
              f"Risk: **{risk}**", "",
@@ -393,9 +463,47 @@ def check_draft(out):
     section("Dropped", rep["drop"],
             lambda f: f"- {f['id']} {f['topic']}/{f['key']}: {f['value']}. Why: {f['reason']}")
     section("Skipped notes", rep["skip"], lambda x: f"- {src(x)}: {x.get('reason', '')}")
+    section("Redacted", rep["redact"],
+            lambda x: f"- {x['id']} {x['topic']}/{x['key']} (was {x['was']}): value removed here "
+                      f"and in the archive. Why: {x['reason']} ({src(x)})")
+    if rep["scrubbed"]:
+        lines += ["Redacted text was also removed from these facts: "
+                  + ", ".join(sorted(set(rep["scrubbed"]))) + ".", ""]
     if errors:
         lines += ["## Verify failed", ""] + [f"- {e}" for e in errors] + [""]
+    new.scrub = [s for x in rep["redact"] for s in x["scrub"]]
     return errors, "\n".join(lines), new, [p for _, p in pending], touched
+
+
+SCRUB_SUFFIXES = (".md", ".json", ".jsonl", ".txt")
+
+
+def scrub_archive(out, strings):
+    """Replace redacted text in every archived text file. Returns the files changed.
+
+    This is the one place AMC overwrites old files. It never deletes a file.
+    """
+    forms = set()
+    for s in strings:
+        forms.add(s)
+        forms.add(json.dumps(s, ensure_ascii=False)[1:-1])
+        forms.add(json.dumps(s)[1:-1])
+    forms = sorted((f for f in forms if f), key=len, reverse=True)
+    changed = []
+    arch = out / "_archive"
+    if not arch.exists():
+        return changed
+    for p in sorted(arch.rglob("*")):
+        if not (p.is_file() and p.suffix in SCRUB_SUFFIXES):
+            continue
+        text = read_text(p)
+        new = text
+        for f in forms:
+            new = new.replace(f, REDACTED)
+        if new != text:
+            write_text(p, new)
+            changed.append(p)
+    return changed
 
 
 
@@ -447,6 +555,9 @@ def promote(folder, by):
         (out / DRAFT / "changes.md").unlink()   # a copy is saved in the archive
     msg = (f"Checkpoint v{version} is live. {len(covered)} notes moved to {arch}. "
            f"Topics rewritten: {', '.join(sorted(touched)) or 'none'}.")
+    if new.scrub:
+        scrubbed = scrub_archive(out, new.scrub)
+        msg += f" Redacted text removed from {len(scrubbed)} archived file(s)."
     try:
         (out / DRAFT).rmdir()
     except OSError:
