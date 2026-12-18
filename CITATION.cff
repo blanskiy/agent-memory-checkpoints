@@ -2,10 +2,11 @@ cff-version: 1.2.0
 message: "If you use AMC, please cite it as below."
 title: "AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory"
 abstract: >-
-  An open, file-based protocol that keeps agent memory folders small for the
-  agent and complete for the human. Numbered commit files are rolled up into a
-  checkpoint with a fact ledger that never removes a fact, checked by a script,
-  and approved at a human gate. Old files are archived, never deleted.
+  A standalone, open protocol for agent memory, for any agent that keeps memory
+  in files, on any storage. Facts live in a ledger split by topic, each with a
+  stable id and a hash. The model proposes small deltas and never rewrites old
+  facts. A script verifies each delta, a human approves it, and old notes are
+  archived, never deleted.
 type: software
 authors:
   - given-names: Bruce
@@ -25,5 +26,6 @@ keywords:
   - agent memory
   - context engineering
   - checkpoints
-  - ICM
+  - agent frameworks
   - LLM
+  - ICM

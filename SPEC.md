@@ -9,7 +9,8 @@
 | Date | 2026-12-18 |
 | License | This document: CC BY 4.0. Code: MIT. |
 | DOI | v1.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
-| Reference implementation | ICM, the Interpreted Context Methodology by Jake Van Clief |
+| Reference implementation | `amc.py` in this repo |
+| Example integration | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
 The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
 
@@ -18,11 +19,15 @@ from it. The ledger is split by topic, so an agent loads only what it needs. Eve
 stable id and a hash. Each checkpoint is incremental: the model writes only a short list of
 changes (a delta), never the whole state. Section 15 covers moving from 1.0.
 
-**Where AMC fits.** AMC is an addition to ICM, the Interpreted Context Methodology. ICM
-structures an agent's work into stages and folders. AMC keeps the memory in those folders small,
-complete and reviewed. AMC is not tied to ICM, to a model, or to any platform. It is plain files,
-so it runs on any storage: a local folder, a Git repo, a network share, S3, ADLS or a Unity
-Catalog volume. A lakehouse table is an optional backend, not a requirement (section 12).
+**What AMC is.** AMC is a standalone protocol for agent memory. It defines a ledger,
+checkpoints, verification and a human gate. It works for any agent that keeps memory in files,
+whatever framework runs it: Claude Code, LangGraph, Copilot agents, ICM or a custom loop.
+It is not tied to a model or a platform either. It is plain files, so it runs on any storage:
+a local folder, a Git repo, a network share, S3, ADLS or a Unity Catalog volume. A lakehouse
+table is an optional backend, not a requirement (section 12).
+
+AMC was first built and tested inside an ICM workspace, where each stage writes to its own
+`output/` folder. ICM remains a natural fit, and `examples/icm/` shows the integration.
 
 ---
 
@@ -44,7 +49,7 @@ changes are written by a model, so a script checks them and a human approves the
 
 | Term | Meaning |
 |---|---|
-| Memory folder | A folder an agent writes notes into, over time. In ICM, a stage's `output/`. |
+| Memory folder | A folder an agent writes notes into, over time. For example a project's `memory/` folder, or an ICM stage's `output/`. |
 | Note | One commit file, named `NNNN-short-name.md`. Four digits, counting up. Never edited. |
 | Ledger | `ledger/`: one JSONL file per topic plus `_manifest.json`. The source of truth. |
 | Topic | A named slice of the ledger, like `finance` or `regions`. One file. |
@@ -223,7 +228,8 @@ The core idea of rolling a log into a snapshot is old. AMC does not claim it.
 - **Delta Lake transaction log.** JSON commit files plus periodic checkpoints. The model for
   AMC's layout. AMC is not affiliated with Delta Lake.
 - **ICM, Van Clief and McDermott, arXiv:2603.16021.** Folder-based, staged context for agents.
-  AMC was designed as an extension to ICM's per-stage `output/` folders.
+  AMC was first built and tested on ICM's per-stage `output/` folders. AMC itself is independent
+  of ICM and works with any file-based agent.
 - **Git Context Controller, arXiv:2508.00031.** Agent context managed with git-like commits.
 - **ESAA, arXiv:2602.23193.** Event sourcing for LLM software agents.
 - **PROJECTMEM, arXiv:2606.12329.** A local, event-sourced memory layer for coding agents,
@@ -269,7 +275,7 @@ AMC is model-agnostic and storage-agnostic. It needs no database, vector store o
 | `render` | | Regenerates `checkpoint.md` |
 | `init`, `migrate` | | New ledger, or convert a 1.0 folder |
 
-`examples/icm/` shows AMC as a helper stage in an ICM workspace. `examples/sample/` is a small
+`examples/icm/` shows one integration: AMC as a helper stage in an ICM workspace. `examples/sample/` is a small
 folder with a delta waiting.
 
 ## 15. From 1.0 to 1.1
