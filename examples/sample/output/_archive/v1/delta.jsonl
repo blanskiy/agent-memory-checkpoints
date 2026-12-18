@@ -1,0 +1,5 @@
+{"op":"topic","topic":"evaluation","description":"How answers are tested and graded"}
+{"op":"topic","topic":"data","description":"Where the questions and tables come from"}
+{"op":"add","topic":"evaluation","key":"design","value":"Compare a staged agent with a single-prompt agent on 40 questions.","source":["0001-plan.md"]}
+{"op":"add","topic":"evaluation","key":"judge_model","value":"DeepSeek","source":["0001-plan.md"]}
+{"op":"add","topic":"data","key":"question_source","value":"Public sales tables in catalog icm_bench.","source":["0002-data.md"]}

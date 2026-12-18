@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v1.0.
+"""AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v1.1.
 
 Delta-style checkpoints for agent memory. See SPEC.md.
 
     python amc.py status  <memory_folder> [--max-files 10] [--max-tokens 8000]
     python amc.py verify  <memory_folder>
     python amc.py promote <memory_folder> --by NAME
+    python amc.py render  <memory_folder>
+    python amc.py view    <memory_folder> [--topic T ...] [--all]
+    python amc.py init    <memory_folder> [--token-budget 6000]
+    python amc.py migrate <memory_folder> [--topic general]
 
-status   Counts the commit files newer than the checkpoint and says if one is due.
-verify   Checks the draft in <memory_folder>/_checkpoint_draft/ and writes changes.md there.
-promote  Re-runs verify, then moves the draft into place and the covered files to
-         _archive/v<N>/. It moves files. It never deletes them.
+The ledger in ledger/ is the source of truth: one JSONL file per topic plus
+ledger/_manifest.json. checkpoint.md is generated from it.
+
+A checkpoint is incremental. The checkpoint step (an LLM or a person) writes
+only _checkpoint_draft/delta.jsonl: a short list of operations for the notes
+since the last checkpoint. verify applies the delta in memory, checks it and
+writes changes.md. promote applies it for real, after a human gives a name.
 
 Commit files are named NNNN-short-name.md. Tokens are estimated as characters / 4.
 Standard library only. Exit code 1 means a check failed.
@@ -18,7 +25,9 @@ Standard library only. Exit code 1 means a check failed.
 Copyright (c) 2026 Bruce Lanskiy. MIT License.
 """
 import argparse
+import copy
 import datetime
+import hashlib
 import json
 import re
 import shutil
@@ -30,12 +39,20 @@ try:
 except AttributeError:
     pass
 
+AMC_VERSION = "1.1"
 COMMIT_RE = re.compile(r"^(\d{4})-.+\.md$")
-TAG_RE = re.compile(r"\[(F\d+)\]")
+TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,79}$")
+LEDGER = "ledger"
+MANIFEST = "_manifest.json"
 DRAFT = "_checkpoint_draft"
-STATUSES = {"active", "superseded", "dropped"}
-AMC_VERSION = "1.0"
+DELTA = "delta.jsonl"
+STATUSES = ("active", "superseded", "dropped")
+OPS = ("topic", "add", "update", "drop", "skip")
+RISKY_OPS = ("update", "drop")
 
+
+# ---------- small helpers ----------
 
 def tokens(text):
     return len(text) // 4
@@ -45,13 +62,44 @@ def read_text(path):
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
-def load_json(path):
-    if not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        sys.exit(f"ERROR: {path} is not valid JSON: {e}")
+def write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def canon(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def fact_hash(f):
+    """Content hash of a fact: topic, key, value and status."""
+    core = {k: f.get(k) for k in ("topic", "key", "value", "status")}
+    return hashlib.sha256(canon(core).encode("utf-8")).hexdigest()[:16]
+
+
+def topic_hash(facts):
+    joined = "".join(sorted(f["hash"] for f in facts))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def ledger_hash(topics):
+    joined = "".join(f"{t}:{topics[t]['hash']}" for t in sorted(topics))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def read_jsonl(path):
+    rows = []
+    for n, line in enumerate(read_text(path).splitlines(), 1):
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                raise ValueError(f"{path.name} line {n} is not valid JSON: {e}")
+    return rows
+
+
+def write_jsonl(path, rows):
+    write_text(path, "".join(canon(r) + "\n" for r in rows))
 
 
 def commits(out, after):
@@ -64,235 +112,540 @@ def commits(out, after):
     return sorted(found)
 
 
-def current(out):
-    data = load_json(out / "checkpoint.json") or {}
-    return data, int(data.get("covers_through", 0))
+def fid_num(fid):
+    return int(fid[1:])
 
 
-# ---------- status ----------
+# ---------- the ledger ----------
 
-def cmd_status(out, max_files, max_tokens):
-    data, through = current(out)
-    new = commits(out, through)
-    new_tokens = sum(tokens(read_text(p)) for _, p in new)
-    ckpt_tokens = tokens(read_text(out / "checkpoint.md"))
-    print(f"Folder: {out}")
-    if data:
-        print(f"Checkpoint: v{data.get('version', '?')}, covers through {through:04d}, "
-              f"about {ckpt_tokens} tokens")
-    else:
-        print("Checkpoint: none yet")
-    print(f"New files: {len(new)}, about {new_tokens} tokens")
-    print(f"Agent reads about {ckpt_tokens + new_tokens} tokens in this folder")
-    if (out / DRAFT).exists():
-        print(f"A draft is waiting in {DRAFT}/. Run verify, then promote.")
-    due = len(new) >= max_files or new_tokens >= max_tokens
-    reason = []
-    if len(new) >= max_files:
-        reason.append(f"{len(new)} files >= {max_files}")
-    if new_tokens >= max_tokens:
-        reason.append(f"{new_tokens} tokens >= {max_tokens}")
-    print("Checkpoint: DUE (" + ", ".join(reason) + ")" if due else "Checkpoint: not due")
-    return 0
+class Ledger:
+    """The manifest plus every topic's facts, held in memory."""
+
+    def __init__(self, manifest, facts):
+        self.manifest = manifest          # dict
+        self.facts = facts                # topic -> list of fact dicts
+
+    @classmethod
+    def empty(cls, budget=6000):
+        return cls({"amc": AMC_VERSION, "version": 0, "covers_through": 0, "next_id": 1,
+                    "token_budget": budget, "approved_by": "", "approved_on": "",
+                    "ledger_hash": "", "topics": {}}, {})
+
+    @classmethod
+    def load(cls, out):
+        mpath = out / LEDGER / MANIFEST
+        if not mpath.exists():
+            return None
+        try:
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{mpath.name} is not valid JSON: {e}")
+        facts = {t: read_jsonl(out / LEDGER / f"{t}.jsonl") for t in manifest.get("topics", {})}
+        return cls(manifest, facts)
+
+    def all_facts(self):
+        return [f for t in sorted(self.facts) for f in self.facts[t]]
+
+    def active(self, topic, key):
+        for f in self.facts.get(topic, []):
+            if f["key"] == key and f["status"] == "active":
+                return f
+        return None
+
+    def refresh_hashes(self):
+        for t, rows in self.facts.items():
+            meta = self.manifest["topics"].setdefault(t, {"description": ""})
+            meta["facts"] = len(rows)
+            meta["active"] = sum(1 for f in rows if f["status"] == "active")
+            meta["hash"] = topic_hash(rows)
+        self.manifest["topics"] = dict(sorted(self.manifest["topics"].items()))
+        self.manifest["ledger_hash"] = ledger_hash(self.manifest["topics"])
+
+    def integrity_errors(self):
+        """Recompute every hash. Catches hand edits to the ledger."""
+        errors = []
+        seen = set()
+        for t, rows in self.facts.items():
+            for f in rows:
+                fid = f.get("id", "?")
+                if fid in seen:
+                    errors.append(f"Duplicate fact id {fid}")
+                seen.add(fid)
+                if f.get("topic") != t:
+                    errors.append(f"{fid} is in {t}.jsonl but says topic {f.get('topic')}")
+                if f.get("status") not in STATUSES:
+                    errors.append(f"{fid}: status must be one of {list(STATUSES)}")
+                if f.get("hash") != fact_hash(f):
+                    errors.append(f"{fid}: hash does not match its content (edited by hand?)")
+            meta = self.manifest["topics"].get(t, {})
+            if rows and meta.get("hash") != topic_hash(rows):
+                errors.append(f"Topic {t}: hash in the manifest does not match its facts")
+            keys = [f["key"] for f in rows if f.get("status") == "active"]
+            for k in sorted({k for k in keys if keys.count(k) > 1}):
+                errors.append(f"Topic {t}: more than one active fact for key {k}")
+        if self.facts and self.manifest.get("ledger_hash") != ledger_hash(self.manifest["topics"]):
+            errors.append("ledger_hash in the manifest does not match the topics")
+        return errors
+
+    def save(self, out, topics=None):
+        """Write the manifest and the given topics (default: all)."""
+        self.refresh_hashes()
+        for t in (topics if topics is not None else self.facts):
+            write_jsonl(out / LEDGER / f"{t}.jsonl", self.facts[t])
+        write_text(out / LEDGER / MANIFEST, json.dumps(self.manifest, indent=2, ensure_ascii=False) + "\n")
 
 
-# ---------- verify ----------
+# ---------- views ----------
+
+def render(ledger, topics=None, include_all=False, title=True):
+    """Markdown view of the ledger. Generated, never hand-written."""
+    m = ledger.manifest
+    lines = []
+    if title:
+        lines += [f"# Checkpoint v{m['version']}", "",
+                  f"Generated by amc.py from ledger/. Do not edit. "
+                  f"Covers notes through {m['covers_through']:04d}. "
+                  f"Approved by {m.get('approved_by') or '-'} on {m.get('approved_on') or '-'}.", ""]
+    for t in sorted(ledger.facts):
+        if topics and t not in topics:
+            continue
+        rows = [f for f in ledger.facts[t] if include_all or f["status"] == "active"]
+        desc = m["topics"].get(t, {}).get("description", "")
+        lines.append(f"## {t}" + (f": {desc}" if desc else ""))
+        lines.append("")
+        if not rows:
+            lines.append("- none")
+        for f in sorted(rows, key=lambda f: (f["key"], fid_num(f["id"]))):
+            extra = "" if f["status"] == "active" else f" ({f['status']}: {f.get('reason', '')})"
+            lines.append(f"- **{f['key']}**: {f['value']} [{f['id']}]{extra}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+# ---------- applying a delta ----------
+
+def apply_delta(ledger, ops, pending, version):
+    """Apply delta ops to a copy of the ledger.
+
+    Returns (new_ledger, errors, report, touched_topics). The input ledger is not changed.
+    """
+    new = Ledger(copy.deepcopy(ledger.manifest), copy.deepcopy(ledger.facts))
+    errors = []
+    report = {"topic": [], "add": [], "update": [], "drop": [], "skip": []}
+    pending_names = {p.name for _, p in pending}
+    cited = set()
+    touched = set()
+
+    for n, op in enumerate(ops, 1):
+        where = f"delta line {n}"
+        kind = op.get("op")
+        if kind not in OPS:
+            errors.append(f"{where}: op must be one of {list(OPS)}")
+            continue
+        src = op.get("source", [])
+        if isinstance(src, str):
+            src = [src]
+        if kind != "topic":
+            if not src:
+                errors.append(f"{where}: {kind} needs a source")
+            for s in src:
+                if s not in pending_names:
+                    errors.append(f"{where}: source {s} is not a new note since the last checkpoint")
+            cited.update(src)
+        if kind in RISKY_OPS + ("skip",) and not str(op.get("reason", "")).strip():
+            errors.append(f"{where}: {kind} needs a reason")
+
+        if kind == "skip":
+            report["skip"].append(op)
+            continue
+
+        topic = op.get("topic", "")
+        if not TOPIC_RE.match(str(topic)):
+            errors.append(f"{where}: bad topic '{topic}' (lowercase letters, digits, - and _)")
+            continue
+
+        if kind == "topic":
+            if topic in new.facts:
+                errors.append(f"{where}: topic {topic} already exists")
+                continue
+            new.facts[topic] = []
+            new.manifest["topics"][topic] = {"description": str(op.get("description", "")).strip()}
+            report["topic"].append(op)
+            touched.add(topic)
+            continue
+
+        if topic not in new.facts:
+            errors.append(f"{where}: unknown topic {topic}. Add a topic op first.")
+            continue
+        key = op.get("key", "")
+        if not KEY_RE.match(str(key)):
+            errors.append(f"{where}: bad key '{key}' (lowercase letters, digits, . - and _)")
+            continue
+        current = new.active(topic, key)
+
+        if kind in ("add", "update"):
+            value = str(op.get("value", "")).strip()
+            if not value:
+                errors.append(f"{where}: {kind} needs a value")
+                continue
+            if kind == "add" and current:
+                errors.append(f"{where}: {topic}/{key} already has an active fact "
+                              f"{current['id']}. Use update.")
+                continue
+            if kind == "update" and not current:
+                errors.append(f"{where}: {topic}/{key} has no active fact to update. Use add.")
+                continue
+            if kind == "update" and current["value"] == value:
+                errors.append(f"{where}: {topic}/{key} update has the same value as {current['id']}")
+                continue
+            fid = f"F{new.manifest['next_id']:04d}"
+            new.manifest["next_id"] += 1
+            fact = {"id": fid, "topic": topic, "key": key, "value": value, "status": "active",
+                    "source": src, "version": version}
+            fact["hash"] = fact_hash(fact)
+            if kind == "update":
+                old_text = current["value"]
+                current["status"] = "superseded"
+                current["superseded_by"] = fid
+                current["reason"] = op["reason"].strip()
+                current["hash"] = fact_hash(current)
+                report["update"].append(dict(fact, old_id=current["id"], old_value=old_text,
+                                             reason=current["reason"]))
+            else:
+                report["add"].append(fact)
+            new.facts[topic].append(fact)
+            touched.add(topic)
+
+        elif kind == "drop":
+            if not current:
+                errors.append(f"{where}: {topic}/{key} has no active fact to drop")
+                continue
+            current["status"] = "dropped"
+            current["reason"] = op["reason"].strip()
+            current["source"] = current["source"] + [s for s in src if s not in current["source"]]
+            current["hash"] = fact_hash(current)
+            report["drop"].append(dict(current))
+            touched.add(topic)
+
+    for name in sorted(pending_names - cited):
+        errors.append(f"{name} is not the source of any op. Add a fact or a skip with a reason.")
+
+    if pending:
+        new.manifest["covers_through"] = max(n for n, _ in pending)
+    new.manifest["version"] = version
+    new.manifest["amc"] = AMC_VERSION
+    new.refresh_hashes()
+    return new, errors, report, touched
+
 
 def check_draft(out):
-    """Return (errors, changes_md_text, draft_data, new_files)."""
-    errors = []
-    draft_dir = out / DRAFT
-    old, old_through = current(out)
-    new = load_json(draft_dir / "checkpoint.json")
-    md = read_text(draft_dir / "checkpoint.md")
-    if new is None:
-        return [f"Missing {DRAFT}/checkpoint.json"], "", None, []
-    if not md:
-        errors.append(f"Missing or empty {DRAFT}/checkpoint.md")
+    """Return (errors, changes_md, new_ledger, covered_files, touched_topics)."""
+    try:
+        ledger = Ledger.load(out)
+    except ValueError as e:
+        return [f"Ledger: {e}"], "", None, [], set()
+    if ledger is None:
+        return [f"No {LEDGER}/{MANIFEST}. Run init (new folder) or migrate (v1.0 folder)."], "", None, [], set()
+    errors = [f"Ledger: {e}" for e in ledger.integrity_errors()]
+    delta_path = out / DRAFT / DELTA
+    if not delta_path.exists():
+        return errors + [f"Missing {DRAFT}/{DELTA}"], "", None, [], set()
+    try:
+        ops = read_jsonl(delta_path)
+    except ValueError as e:
+        return errors + [f"Delta: {e}"], "", None, [], set()
+    bad = [n for n, op in enumerate(ops, 1) if not isinstance(op, dict)]
+    if bad:
+        return errors + [f"Delta line {n} is not a JSON object" for n in bad], "", None, [], set()
+    pending = commits(out, int(ledger.manifest.get("covers_through", 0)))
+    if not pending:
+        errors.append("No new notes since the last checkpoint. Nothing to roll up.")
+    version = int(ledger.manifest.get("version", 0)) + 1
+    new, op_errors, rep, touched = apply_delta(ledger, ops, pending, version)
+    errors += op_errors
 
-    old_facts = {f["id"]: f for f in old.get("facts", [])}
-    facts = new.get("facts", [])
-    ids = [f.get("id") for f in facts]
-    new_facts = {f.get("id"): f for f in facts}
-
-    # header fields
-    old_version = int(old.get("version", 0))
-    if int(new.get("version", -1)) != old_version + 1:
-        errors.append(f"version should be {old_version + 1}, found {new.get('version')}")
-    through = int(new.get("covers_through", -1))
-    pending = commits(out, old_through)
-    pending_nums = [n for n, _ in pending]
-    if pending_nums and through != max(pending_nums):
-        errors.append(f"covers_through should be {max(pending_nums)}, found {through}")
-    if not pending_nums:
-        errors.append("No new files since the last checkpoint. Nothing to roll up.")
-    covered = [p for n, p in pending if n <= through]
-
-    # fact shape
-    if len(ids) != len(set(ids)):
-        errors.append("Duplicate fact ids")
-    for f in facts:
-        fid = f.get("id", "?")
-        if not re.fullmatch(r"F\d+", str(fid)):
-            errors.append(f"Bad fact id: {fid}")
-        if not str(f.get("text", "")).strip():
-            errors.append(f"{fid}: empty text")
-        if f.get("status") not in STATUSES:
-            errors.append(f"{fid}: status must be one of {sorted(STATUSES)}")
-        if not f.get("source"):
-            errors.append(f"{fid}: no source file")
-        if f.get("status") in ("superseded", "dropped") and not str(f.get("reason", "")).strip():
-            errors.append(f"{fid}: {f.get('status')} without a reason")
-        if f.get("status") == "superseded":
-            to = f.get("superseded_by")
-            if to not in new_facts or new_facts[to].get("status") != "active":
-                errors.append(f"{fid}: superseded_by must name an active fact")
-
-    # nothing lost
-    for fid in old_facts:
-        if fid not in new_facts:
-            errors.append(f"{fid} was in the last checkpoint and is now missing. Never remove a fact.")
-
-    # every new file is used
-    cited = {s for f in facts for s in f.get("source", [])}
-    for p in covered:
-        if p.name not in cited:
-            errors.append(f"{p.name} is not the source of any fact")
-    for s in sorted(cited):
-        if COMMIT_RE.match(s) and not (out / s).exists() and not any(
-                (out / "_archive").glob(f"*/{s}")):
-            errors.append(f"Source {s} does not exist")
-
-    # md and json agree
-    tags = set(TAG_RE.findall(md))
-    active = {fid for fid, f in new_facts.items() if f.get("status") == "active"}
-    for fid in sorted(active - tags):
-        errors.append(f"{fid} is active but not tagged in checkpoint.md")
-    for fid in sorted(tags - set(new_facts)):
-        errors.append(f"checkpoint.md tags {fid}, which is not in checkpoint.json")
-    for fid in sorted(tags & (set(new_facts) - active)):
-        errors.append(f"checkpoint.md tags {fid}, which is {new_facts[fid].get('status')}")
-
-    budget = int(new.get("token_budget", 8000))
+    md = render(new)
+    budget = int(new.manifest.get("token_budget", 8000))
     md_tokens = tokens(md)
     if md_tokens > budget:
-        errors.append(f"checkpoint.md is about {md_tokens} tokens, budget is {budget}")
+        errors.append(f"checkpoint.md would be about {md_tokens} tokens, budget is {budget}. "
+                      f"Split a topic or drop facts that no longer matter.")
 
-    # change report, built from the two JSON files, not by the LLM
-    added, changed, superseded, dropped = [], [], [], []
-    for fid, f in new_facts.items():
-        o = old_facts.get(fid)
-        st = f.get("status")
-        if o is None:
-            (added if st == "active" else dropped if st == "dropped" else superseded).append(f)
-        elif st != o.get("status"):
-            (superseded if st == "superseded" else dropped if st == "dropped" else changed).append(f)
-        elif f.get("text") != o.get("text"):
-            changed.append(dict(f, old_text=o.get("text")))
-    risk = "low" if not (changed or superseded or dropped) else "review"
-
-    lines = [f"# Changes in checkpoint v{new.get('version')}", "",
+    risky = rep["update"] or rep["drop"]
+    risk = "review" if risky else "low"
+    lines = [f"# Changes in checkpoint v{version}", "",
              f"Risk: **{risk}**", "",
-             f"Rolls up {len(covered)} files, through {through:04d}. "
+             f"Rolls up {len(pending)} notes, through {new.manifest['covers_through']:04d}. "
+             f"{len(ops)} ops. Topics touched: {', '.join(sorted(touched)) or 'none'}. "
              f"checkpoint.md is about {md_tokens} of {budget} tokens.", ""]
 
     def section(title, items, show):
         lines.append(f"## {title} ({len(items)})")
-        lines.extend(show(f) for f in items) if items else lines.append("- none")
+        lines.extend(show(x) for x in items) if items else lines.append("- none")
         lines.append("")
 
-    src = lambda f: ", ".join(f.get("source", []))
-    section("Added", added, lambda f: f"- {f['id']}: {f['text']} ({src(f)})")
-    section("Changed", changed, lambda f: f"- {f['id']}: was '{f.get('old_text', '?')}', now '{f['text']}' ({src(f)})")
-    section("Superseded", superseded,
-            lambda f: f"- {f['id']}: {f['text']} Replaced by {f.get('superseded_by')}. Why: {f.get('reason')}")
-    section("Dropped", dropped, lambda f: f"- {f['id']}: {f['text']}. Why: {f.get('reason')}")
+    src = lambda x: ", ".join(x.get("source", []))
+    section("New topics", rep["topic"], lambda x: f"- {x['topic']}: {x.get('description', '')}")
+    section("Added", rep["add"], lambda f: f"- {f['id']} {f['topic']}/{f['key']}: {f['value']} ({src(f)})")
+    section("Updated", rep["update"],
+            lambda f: f"- {f['topic']}/{f['key']}: was '{f['old_value']}' [{f['old_id']}], "
+                      f"now '{f['value']}' [{f['id']}]. Why: {f['reason']} ({src(f)})")
+    section("Dropped", rep["drop"],
+            lambda f: f"- {f['id']} {f['topic']}/{f['key']}: {f['value']}. Why: {f['reason']}")
+    section("Skipped notes", rep["skip"], lambda x: f"- {src(x)}: {x.get('reason', '')}")
     if errors:
         lines += ["## Verify failed", ""] + [f"- {e}" for e in errors] + [""]
-    return errors, "\n".join(lines), new, covered
+    return errors, "\n".join(lines), new, [p for _, p in pending], touched
+
+
+
+# ---------- Python API ----------
+# Call these from code. They print nothing and return errors as a list.
+
+def verify(folder):
+    """Check the draft. Returns (ok, errors, changes_md). Writes changes.md into the draft."""
+    out = Path(folder)
+    if not (out / DRAFT / DELTA).exists():
+        return False, [f"Missing {DRAFT}/{DELTA}"], ""
+    errors, report, _, _, _ = check_draft(out)
+    if report:
+        write_text(out / DRAFT / "changes.md", report)
+    return not errors, errors, report
+
+
+def promote(folder, by):
+    """Apply the draft if it passes. Returns (ok, errors, message). Never prompts."""
+    out = Path(folder)
+    if not str(by).strip():
+        return False, ["Give a name with by. Promote is the gate."], ""
+    errors, report, new, covered, touched = check_draft(out)
+    if errors:
+        return False, errors, report
+    version = int(new.manifest["version"])
+    arch = out / "_archive" / f"v{version}"
+    if arch.exists():
+        return False, [f"{arch} already exists. Stopping so nothing is overwritten."], ""
+    arch.mkdir(parents=True)
+
+    # keep the old state of what changes, then move the covered notes
+    shutil.copy2(out / LEDGER / MANIFEST, arch / "previous-manifest.json")
+    for t in touched:
+        if (out / LEDGER / f"{t}.jsonl").exists():
+            shutil.copy2(out / LEDGER / f"{t}.jsonl", arch / f"previous-{t}.jsonl")
+    if (out / "checkpoint.md").exists():
+        shutil.move(str(out / "checkpoint.md"), str(arch / "previous-checkpoint.md"))
+    for p in covered:
+        shutil.move(str(p), str(arch / p.name))
+
+    new.manifest["approved_by"] = str(by).strip()
+    new.manifest["approved_on"] = datetime.date.today().isoformat()
+    new.save(out, topics=touched)  # incremental: only touched topics are rewritten
+    write_text(out / "checkpoint.md", render(new))
+    write_text(arch / "changes.md", report)
+    shutil.move(str(out / DRAFT / DELTA), str(arch / DELTA))
+    if (out / DRAFT / "changes.md").exists():
+        (out / DRAFT / "changes.md").unlink()   # a copy is saved in the archive
+    msg = (f"Checkpoint v{version} is live. {len(covered)} notes moved to {arch}. "
+           f"Topics rewritten: {', '.join(sorted(touched)) or 'none'}.")
+    try:
+        (out / DRAFT).rmdir()
+    except OSError:
+        msg += f" Note: {DRAFT}/ still holds other files. Left it in place."
+    return True, [], msg
+
+
+def view(folder, topics=None, include_all=False):
+    """Markdown of the given topics (all if None). Same input, same output."""
+    ledger = Ledger.load(Path(folder))
+    if ledger is None:
+        raise ValueError("No ledger. Run init or migrate.")
+    unknown = set(topics or []) - set(ledger.facts)
+    if unknown:
+        raise ValueError(f"Unknown topic(s): {', '.join(sorted(unknown))}")
+    return render(ledger, topics=set(topics) if topics else None, include_all=include_all)
+
+
+# ---------- commands ----------
+
+def cmd_status(out, max_files, max_tokens):
+    ledger = Ledger.load(out)
+    through = int(ledger.manifest.get("covers_through", 0)) if ledger else 0
+    new = commits(out, through)
+    new_tokens = sum(tokens(read_text(p)) for _, p in new)
+    print(f"Folder: {out}")
+    if ledger:
+        m = ledger.manifest
+        print(f"Checkpoint: v{m.get('version')}, covers through {through:04d}")
+        for t, meta in sorted(m.get("topics", {}).items()):
+            view = render(ledger, topics={t}, title=False)
+            print(f"  topic {t}: {meta.get('active', 0)} active of {meta.get('facts', 0)} facts, "
+                  f"about {tokens(view)} tokens")
+        bad = ledger.integrity_errors()
+        if bad:
+            print(f"WARNING: ledger integrity check failed ({len(bad)} problems). Run verify.")
+    else:
+        print("Checkpoint: none yet (run init)")
+    print(f"New notes: {len(new)}, about {new_tokens} tokens")
+    if (out / DRAFT).exists():
+        print(f"A draft is waiting in {DRAFT}/. Run verify, then promote.")
+    reason = []
+    if len(new) >= max_files:
+        reason.append(f"{len(new)} notes >= {max_files}")
+    if new_tokens >= max_tokens:
+        reason.append(f"{new_tokens} tokens >= {max_tokens}")
+    print("Checkpoint: DUE (" + ", ".join(reason) + ")" if reason else "Checkpoint: not due")
+    return 0
 
 
 def cmd_verify(out):
     if not (out / DRAFT).exists():
-        print(f"No draft. Run the checkpoint step first; it writes to {DRAFT}/.")
+        print(f"No draft. Run the checkpoint step first; it writes {DRAFT}/{DELTA}.")
         return 1
-    errors, report, _, _ = check_draft(out)
-    if report:
-        (out / DRAFT / "changes.md").write_text(report, encoding="utf-8")
-        print(report)
-    if errors:
+    ok, errors, report = verify(out)
+    print(report or "\n".join(f"- {e}" for e in errors))
+    if not ok:
         print(f"FAIL: {len(errors)} problem(s). Fix the draft and run verify again.")
         return 1
     print(f"PASS. Read {DRAFT}/changes.md, then run promote.")
     return 0
 
 
-# ---------- promote ----------
-
 def cmd_promote(out, by):
-    if not by.strip():
-        print("Give your name with --by. Promote is the human gate.")
+    ok, errors, msg = promote(out, by)
+    if not ok:
+        print(msg or "\n".join(f"- {e}" for e in errors))
+        print("FAIL: verify must pass before promote." if msg else "FAIL.")
         return 1
-    errors, report, data, covered = check_draft(out)
-    if errors:
-        print(report)
-        print("FAIL: verify must pass before promote.")
-        return 1
-    draft = out / DRAFT
-    version = int(data["version"])
-    arch = out / "_archive" / f"v{version}"
-    if arch.exists():
-        print(f"{arch} already exists. Stopping so nothing is overwritten.")
-        return 1
-    arch.mkdir(parents=True)
+    print(msg)
+    return 0
 
-    for p in covered:
-        shutil.move(str(p), str(arch / p.name))
-    for name in ("checkpoint.md", "checkpoint.json"):
-        if (out / name).exists():
-            shutil.move(str(out / name), str(arch / f"previous-{name}"))
 
-    data.setdefault("amc", AMC_VERSION)
-    data["approved_by"] = by
-    data["approved_on"] = datetime.date.today().isoformat()
-    (out / "checkpoint.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                                         encoding="utf-8")
-    shutil.move(str(draft / "checkpoint.md"), str(out / "checkpoint.md"))
-    (arch / "changes.md").write_text(report, encoding="utf-8")
-    # Both are now copied elsewhere: the JSON into output/, the report into the archive.
-    (draft / "checkpoint.json").unlink()
-    if (draft / "changes.md").exists():
-        (draft / "changes.md").unlink()
+def cmd_render(out):
+    ledger = Ledger.load(out)
+    if ledger is None:
+        print("No ledger. Run init or migrate.")
+        return 1
+    bad = ledger.integrity_errors()
+    if bad:
+        print("\n".join(f"- {e}" for e in bad))
+        print("FAIL: fix the ledger before rendering.")
+        return 1
+    write_text(out / "checkpoint.md", render(ledger))
+    print(f"Wrote {out / 'checkpoint.md'}")
+    return 0
+
+
+def cmd_view(out, topics, include_all):
     try:
-        draft.rmdir()
-    except OSError:
-        print(f"Note: {DRAFT}/ still holds other files. Left it in place.")
-    print(f"Checkpoint v{version} is live. {len(covered)} files moved to {arch}.")
+        print(view(out, topics, include_all))
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_init(out, budget):
+    if (out / LEDGER / MANIFEST).exists():
+        print("A ledger already exists here.")
+        return 1
+    Ledger.empty(budget).save(out)
+    print(f"Created {out / LEDGER / MANIFEST}. Write notes as NNNN-short-name.md.")
+    return 0
+
+
+def cmd_migrate(out, topic):
+    """Turn a v1.0 checkpoint.json into a v1.1 ledger. Old files go to _archive/v1.0/."""
+    old_path = out / "checkpoint.json"
+    if not old_path.exists():
+        print("No v1.0 checkpoint.json here.")
+        return 1
+    if (out / LEDGER / MANIFEST).exists():
+        print("A ledger already exists here.")
+        return 1
+    if not TOPIC_RE.match(topic):
+        print(f"Bad topic name {topic}")
+        return 1
+    old = json.loads(old_path.read_text(encoding="utf-8"))
+    ledger = Ledger.empty(int(old.get("token_budget", 6000)))
+    m = ledger.manifest
+    m.update(version=int(old.get("version", 0)), covers_through=int(old.get("covers_through", 0)),
+             approved_by=old.get("approved_by", ""), approved_on=old.get("approved_on", ""))
+    m["topics"][topic] = {"description": "Migrated from AMC 1.0"}
+    rows = []
+    for f in old.get("facts", []):
+        fact = {"id": f"F{fid_num(f['id']):04d}", "topic": topic, "key": f["id"].lower(),
+                "value": f["text"], "status": f["status"], "source": f.get("source", []),
+                "version": m["version"]}
+        if f.get("superseded_by"):
+            fact["superseded_by"] = f"F{fid_num(f['superseded_by']):04d}"
+        if f.get("reason"):
+            fact["reason"] = f["reason"]
+        fact["hash"] = fact_hash(fact)
+        rows.append(fact)
+    ledger.facts[topic] = rows
+    m["next_id"] = max([fid_num(f["id"]) for f in rows] + [0]) + 1
+    ledger.save(out)
+    arch = out / "_archive" / "v1.0"
+    arch.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(old_path), str(arch / "checkpoint.json"))
+    if (out / "checkpoint.md").exists():
+        shutil.move(str(out / "checkpoint.md"), str(arch / "checkpoint.md"))
+    write_text(out / "checkpoint.md", render(ledger))
+    print(f"Migrated {len(rows)} facts into topic '{topic}'. Old files are in {arch}. "
+          f"Keys are the old ids; rename them later with drop + add if you like.")
     return 0
 
 
 def main():
-    ap = argparse.ArgumentParser(description="AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory.")
+    ap = argparse.ArgumentParser(
+        description="AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("status")
+    s = sub.add_parser("status", help="say if a checkpoint is due")
     s.add_argument("memory_folder")
     s.add_argument("--max-files", type=int, default=10)
     s.add_argument("--max-tokens", type=int, default=8000)
-    v = sub.add_parser("verify")
-    v.add_argument("memory_folder")
-    p = sub.add_parser("promote")
+    for name, text in (("verify", "check the draft delta, write changes.md"),
+                       ("render", "regenerate checkpoint.md from the ledger")):
+        sub.add_parser(name, help=text).add_argument("memory_folder")
+    p = sub.add_parser("promote", help="human gate: apply the draft")
     p.add_argument("memory_folder")
     p.add_argument("--by", required=True)
+    v = sub.add_parser("view", help="print the facts of some topics")
+    v.add_argument("memory_folder")
+    v.add_argument("--topic", action="append")
+    v.add_argument("--all", action="store_true", help="include superseded and dropped facts")
+    i = sub.add_parser("init", help="start an empty ledger")
+    i.add_argument("memory_folder")
+    i.add_argument("--token-budget", type=int, default=6000)
+    g = sub.add_parser("migrate", help="convert a v1.0 checkpoint.json")
+    g.add_argument("memory_folder")
+    g.add_argument("--topic", default="general")
     a = ap.parse_args()
 
     out = Path(a.memory_folder)
     if not out.is_dir():
         sys.exit(f"ERROR: {out} is not a folder")
+    try:
+        return run(a, out)
+    except ValueError as e:
+        print(f"ERROR: {e}")
+        return 1
+
+
+def run(a, out):
     if a.cmd == "status":
         return cmd_status(out, a.max_files, a.max_tokens)
     if a.cmd == "verify":
         return cmd_verify(out)
-    return cmd_promote(out, a.by)
+    if a.cmd == "promote":
+        return cmd_promote(out, a.by)
+    if a.cmd == "render":
+        return cmd_render(out)
+    if a.cmd == "view":
+        return cmd_view(out, a.topic, a.all)
+    if a.cmd == "init":
+        return cmd_init(out, a.token_budget)
+    return cmd_migrate(out, a.topic)
 
 
 if __name__ == "__main__":
