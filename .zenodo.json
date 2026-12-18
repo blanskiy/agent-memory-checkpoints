@@ -1,0 +1,15 @@
+{
+  "title": "AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory",
+  "upload_type": "software",
+  "description": "<p>AMC is an open, file-based protocol that keeps agent memory folders small for the agent and complete for the human. Numbered commit files are rolled up into a checkpoint with a fact ledger that never removes a fact. A script verifies each checkpoint and writes a change report with a risk level. A human approves it. Old files are archived, never deleted.</p><p>This record holds the AMC specification v1.0 (SPEC.md, CC BY 4.0) and the reference tool amc.py (MIT). AMC was designed as an extension to ICM, the Interpreted Context Methodology by Jake Van Clief, and works with any file-based agent.</p>",
+  "creators": [
+    {"name": "Lanskiy, Bruce"}
+  ],
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "version": "1.0.0",
+  "keywords": ["AI agents", "agent memory", "context engineering", "checkpoints", "ICM", "LLM"],
+  "related_identifiers": [
+    {"identifier": "arXiv:2603.16021", "relation": "references", "scheme": "arxiv"}
+  ]
+}
