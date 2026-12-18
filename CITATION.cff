@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use AMC, please cite it as below."
+title: "AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory"
+abstract: >-
+  An open, file-based protocol that keeps agent memory folders small for the
+  agent and complete for the human. Numbered commit files are rolled up into a
+  checkpoint with a fact ledger that never removes a fact, checked by a script,
+  and approved at a human gate. Old files are archived, never deleted.
+type: software
+authors:
+  - given-names: Bruce
+    family-names: Lanskiy
+    alias: blanskiy
+version: "1.0.0"
+date-released: "2026-12-18"
+license: [MIT, CC-BY-4.0]
+repository-code: "https://github.com/blanskiy/agent-memory-checkpoints"
+keywords:
+  - AI agents
+  - agent memory
+  - context engineering
+  - checkpoints
+  - ICM
+  - LLM

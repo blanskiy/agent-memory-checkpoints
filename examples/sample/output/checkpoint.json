@@ -1,0 +1,13 @@
+{
+  "amc": "1.0",
+  "version": 1,
+  "covers_through": 2,
+  "token_budget": 1000,
+  "approved_by": "Bruce",
+  "approved_on": "2026-12-18",
+  "facts": [
+    {"id": "F001", "text": "The benchmark compares a staged agent with a single-prompt agent on 40 questions.", "status": "active", "source": ["0001-plan.md"]},
+    {"id": "F002", "text": "Judge model is DeepSeek.", "status": "active", "source": ["0001-plan.md"]},
+    {"id": "F003", "text": "Questions come from public sales tables in catalog icm_bench.", "status": "active", "source": ["0002-data.md"]}
+  ]
+}
