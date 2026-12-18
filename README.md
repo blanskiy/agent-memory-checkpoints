@@ -7,7 +7,8 @@
 Agents that keep memory in files have a problem. The folder keeps growing.
 Read it all and you pay in tokens and quality. Let the model summarize it and facts slowly go missing.
 
-AMC is a small, open rule set for that. It works with plain files and any model.
+AMC is a small, open rule set for that. It works with plain files, any model and any storage:
+a local folder, a Git repo, S3, ADLS or a Unity Catalog volume. A lakehouse table is optional.
 
 - The agent writes small numbered notes: `0012-fix-joins.md`.
 - Facts live in a ledger: one JSONL file per topic, each fact with a stable id, a key, a value and a hash.
@@ -46,7 +47,10 @@ On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ 
 
 AMC grew out of work with ICM, the Interpreted Context Methodology by Jake Van Clief
 ([repo](https://github.com/RinDig/icm-architect), arXiv:2603.16021). In ICM each stage writes to its own `output/` folder.
-AMC is how those folders stay small. It is not tied to ICM. Any agent that writes memory to files can use it.
+AMC is an addition to ICM: it is how those folders stay small, complete and reviewed.
+It is not tied to ICM, and it is not tied to any platform. Any agent that writes memory to files can use it,
+wherever the files live. Teams on a lakehouse can also keep the ledger as an open table, such as Delta Lake
+(see section 12 of the spec), but that is an option, not a requirement.
 
 The layout borrows from table formats like Delta Lake, which roll small commit files into checkpoints.
 AMC is not affiliated with Delta Lake. Delta Lake is a trademark of the Linux Foundation.
@@ -55,7 +59,7 @@ Prior art and what AMC adds are listed in section 12 of the spec.
 
 ## Status
 
-v1.0 is released (DOI above). v1.1, with the topic ledger and deltas, is a draft on main. A benchmark on Azure Databricks (growing folder versus AMC: tokens, cost, accuracy, stale facts) is in progress.
+v1.0 is released (DOI above). v1.1, with the topic ledger and deltas, is a draft on main. A benchmark (growing folder versus AMC: tokens, cost, accuracy, stale facts) is in progress. It runs on Azure Databricks, but AMC does not need it.
 
 ## License
 

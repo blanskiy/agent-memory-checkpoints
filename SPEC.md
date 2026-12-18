@@ -18,6 +18,12 @@ from it. The ledger is split by topic, so an agent loads only what it needs. Eve
 stable id and a hash. Each checkpoint is incremental: the model writes only a short list of
 changes (a delta), never the whole state. Section 15 covers moving from 1.0.
 
+**Where AMC fits.** AMC is an addition to ICM, the Interpreted Context Methodology. ICM
+structures an agent's work into stages and folders. AMC keeps the memory in those folders small,
+complete and reviewed. AMC is not tied to ICM, to a model, or to any platform. It is plain files,
+so it runs on any storage: a local folder, a Git repo, a network share, S3, ADLS or a Unity
+Catalog volume. A lakehouse table is an optional backend, not a requirement (section 12).
+
 ---
 
 ## 1. The problem
@@ -185,13 +191,29 @@ replayed from version 1, just like a table log.
 | 2 | AMC Ledger | Level 1 plus the topic ledger, hashes, fact rules, deltas and scripted verify (5 to 8) |
 | 3 | AMC Gated | Level 2 plus risk levels, the gate and the archive (9 and 10) |
 
-## 12. On Databricks
+## 12. Storage and backends
 
-The ledger is shaped like a table on purpose. Each topic file maps to rows of one Delta table
-partitioned by `topic`. A delta maps to a `MERGE` (insert new facts, update the status of old
-ones). `version` maps to table versions, so time travel shows memory at any checkpoint. Agents
-can query only the partitions they need, and Unity Catalog can govern who reads which topic.
-The file format stays the source for agents that run outside Databricks.
+AMC is storage-agnostic. The core format is files: Markdown notes, JSONL topic files and one
+JSON manifest. Anything that stores files can hold an AMC folder, and anything that reads JSON
+can read the ledger. A conforming implementation MUST be able to read and write this file format.
+
+| Where | How |
+|---|---|
+| Local folder, network share | As is. This is the reference setup. |
+| Git repo | As is. Each promote is a natural commit, and Git adds its own history. |
+| Object storage (S3, ADLS, GCS) | As is, through the platform's file API or a mounted path. |
+| Unity Catalog volume, OneLake | As is, as files in the volume or lakehouse. |
+
+**Optional table backend.** The ledger is shaped like a table on purpose, so a lakehouse team
+can also keep it as an open table. Delta Lake is one example: it is open source and readable by
+Spark, DuckDB, Polars and Microsoft Fabric. In that setup each topic file maps to rows of one
+table partitioned by `topic`. A delta maps to a `MERGE` (insert new facts, update the status of
+old ones). `version` maps to table versions, so time travel shows memory at any checkpoint.
+Agents query only the partitions they need, and a catalog such as Unity Catalog can govern who
+reads which topic. Apache Iceberg or a plain database table would work the same way.
+
+A table backend MUST keep the same fields, ids, hashes and rules, and MUST be able to export
+the file format. The files stay the shared language between backends and agents.
 
 ## 13. Prior art, and what is new
 
@@ -229,10 +251,10 @@ know of that puts them together for plain-file agent memory, with a reference to
 6. **Script-built change report with a risk level**, so a human gate takes a minute, and an
    automated gate is labeled as such.
 7. **Replayable change log.** Archived deltas rebuild any past version, like a table log.
-8. **Conformance levels and a Delta table mapping**, so tools and data platforms can adopt it
-   step by step.
+8. **Conformance levels, plain files first, and an optional table mapping**, so any tool,
+   any storage and any data platform can adopt it step by step.
 
-AMC is model-agnostic and needs no database, vector store or service.
+AMC is model-agnostic and storage-agnostic. It needs no database, vector store or service.
 
 ## 14. Reference implementation
 
@@ -262,7 +284,7 @@ the old fact ids as keys. The old files move to `_archive/v1.0/`.
 - Verify checks structure, not truth. A wrong value can still pass. The gate is the guard.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
 - Token counts are estimates. One writer per folder is assumed.
-- To be measured on a Databricks benchmark: tokens, cost, accuracy and stale-fact errors for a
+- To be measured on a benchmark (run on Azure Databricks, but the method does not depend on it): tokens, cost, accuracy and stale-fact errors for a
   growing folder, a plain summary, AMC 1.0, the full AMC 1.1 view and AMC 1.1 topic slices.
 
 ## 17. How to cite
