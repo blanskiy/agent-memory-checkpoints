@@ -3,6 +3,7 @@
 ICM (Interpreted Context Methodology) is by Jake Van Clief: https://github.com/RinDig/icm-architect
 It gives each stage its own folder and its own `output/`. Those `output/` folders grow.
 AMC keeps them small. This folder shows how to add it. Nothing in ICM itself changes.
+ICM is one integration. AMC itself works with any file-based agent.
 
 ## Steps
 

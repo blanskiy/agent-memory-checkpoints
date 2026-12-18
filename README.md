@@ -40,17 +40,19 @@ On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ 
 | `SPEC.md` | The AMC spec, v1.1 draft |
 | `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`. Standard library only. |
 | `examples/sample/` | A tiny memory folder with a delta waiting |
-| `examples/icm/` | How to add AMC to an ICM workspace |
+| `examples/icm/` | Example integration: AMC in an ICM workspace |
 | `tests/` | `python -m unittest discover tests` |
 
-## Where it came from
+## Where it fits
 
-AMC grew out of work with ICM, the Interpreted Context Methodology by Jake Van Clief
-([repo](https://github.com/RinDig/icm-architect), arXiv:2603.16021). In ICM each stage writes to its own `output/` folder.
-AMC is an addition to ICM: it is how those folders stay small, complete and reviewed.
-It is not tied to ICM, and it is not tied to any platform. Any agent that writes memory to files can use it,
-wherever the files live. Teams on a lakehouse can also keep the ledger as an open table, such as Delta Lake
-(see section 12 of the spec), but that is an option, not a requirement.
+AMC is a standalone protocol for agent memory. It is not an add-on to any one framework.
+Any agent that writes memory to files can use it: Claude Code, LangGraph, Copilot agents, ICM or a custom loop.
+It runs wherever the files live. Teams on a lakehouse can also keep the ledger as an open table, such as
+Delta Lake (see section 12 of the spec), but that is an option, not a requirement.
+
+AMC was first built and tested inside an ICM workspace. ICM is the Interpreted Context Methodology by
+Jake Van Clief ([repo](https://github.com/RinDig/icm-architect), arXiv:2603.16021). Its per-stage `output/`
+folders are a natural fit, and `examples/icm/` shows that integration.
 
 The layout borrows from table formats like Delta Lake, which roll small commit files into checkpoints.
 AMC is not affiliated with Delta Lake. Delta Lake is a trademark of the Linux Foundation.
