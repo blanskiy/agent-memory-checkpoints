@@ -1,7 +1,7 @@
 {
-  "title": "AMC: Agent Memory Checkpoints. Delta-style checkpoints for agent memory",
+  "title": "AMC: Agent Memory Checkpoints. Incremental, verified memory checkpoints for AI agents",
   "upload_type": "software",
-  "description": "<p>AMC (Agent Memory Checkpoints) is a standalone, open protocol for agent memory. It works for any agent that keeps memory in files, on any storage, with any model. Facts live in a ledger split by topic, each with a stable id and a hash. The model proposes small deltas (add, update, drop, skip) and never rewrites old facts. A script verifies each delta and writes a change report with a risk level. A human approves it. Old notes are archived, never deleted. An open table such as Delta Lake is an optional backend.</p><p>This record holds the AMC specification (SPEC.md, CC BY 4.0) and the reference tool amc.py (Apache 2.0). AMC was first built and tested inside an ICM workspace (Interpreted Context Methodology by Jake Van Clief), which is shown as one example integration.</p>",
+  "description": "<p>AMC (Agent Memory Checkpoints) is a standalone, open protocol for agent memory. It keeps incremental, approved memory checkpoints. It works for any agent that keeps memory in files, on any storage, with any model. Facts live in a ledger split by topic, each with a stable id and a hash. The model proposes small deltas (add, update, drop, skip, redact) and never rewrites old facts. A script verifies each delta and writes a change report with a risk level. A human approves it. Old notes are archived, never deleted. It is compatible with Delta Lake as an optional table backend.</p><p>This record holds the AMC specification (SPEC.md, CC BY 4.0) and the reference tool amc.py (Apache 2.0). AMC was first built and tested inside an ICM workspace (Interpreted Context Methodology by Jake Van Clief), which is shown as one example integration.</p>",
   "creators": [
     {
       "name": "Lanskiy, Bruce"

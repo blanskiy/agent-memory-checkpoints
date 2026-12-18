@@ -1,6 +1,6 @@
 # AMC: Agent Memory Checkpoints
 
-**Delta-style checkpoints for agent memory.**
+**Incremental, verified memory checkpoints for AI agents.**
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25389434.svg)](https://doi.org/10.5281/zenodo.25389434)
 
@@ -16,7 +16,8 @@ a local folder, a Git repo, S3, ADLS or a Unity Catalog volume. A lakehouse tabl
 - A script checks the delta and writes a change report with a risk level. A human approves it.
 - `checkpoint.md` is generated from the ledger. The agent loads only the topics it needs.
 - No fact is ever removed. Old values stay as superseded, with a reason. Old notes move to `_archive/`.
-- Personal data or a leaked secret can be redacted. The fact and its history stay, the text is removed everywhere.
+- Personal data or a leaked secret can be redacted. The fact and its history stay. The text is removed from the live folder and its archive.
+  Copies in Git history, table history or backups are not touched, so redact is not erasure on its own (spec 6.1).
 
 The full spec is in [SPEC.md](SPEC.md).
 
@@ -48,14 +49,16 @@ On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ 
 
 AMC is a standalone protocol for agent memory. It is not an add-on to any one framework.
 Any agent that writes memory to files can use it: Claude Code, LangGraph, Copilot agents, ICM or a custom loop.
-It runs wherever the files live. Teams on a lakehouse can also keep the ledger as an open table, such as
-Delta Lake (see section 12 of the spec), but that is an option, not a requirement.
+It runs wherever the files live. Teams on a lakehouse can also keep the ledger as an open table.
+AMC is compatible with Delta Lake (see section 12 of the spec), but that is an option, not a requirement.
 
 AMC was first built and tested inside an ICM workspace. ICM is the Interpreted Context Methodology by
 Jake Van Clief ([repo](https://github.com/RinDig/icm-architect), arXiv:2603.16021). Its per-stage `output/`
 folders are a natural fit, and `examples/icm/` shows that integration.
 
-The layout borrows from table formats like Delta Lake, which roll small commit files into checkpoints.
+"Checkpoint" here always means a memory checkpoint: an approved version of the agent's facts.
+It is not an execution checkpoint like the saved run state in LangGraph.
+
 AMC is not affiliated with Delta Lake. Delta Lake is a trademark of the Linux Foundation.
 
 Prior art and what AMC adds are listed in section 12 of the spec.
