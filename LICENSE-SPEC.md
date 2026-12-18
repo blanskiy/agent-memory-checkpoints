@@ -2,7 +2,7 @@
 
 `SPEC.md`, `README.md` and the README files in `examples/` are
 
-Copyright (c) 2026 Bruce Lanskiy
+Copyright (c) 2026 Solar2 LLC
 
 licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0).
 

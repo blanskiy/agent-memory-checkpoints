@@ -67,11 +67,16 @@ Prior art and what AMC adds are listed in section 12 of the spec.
 
 v1.0 is released (DOI above). v1.1, with the topic ledger and deltas, is a draft on main. A benchmark (growing folder versus AMC: tokens, cost, accuracy, stale facts) is in progress. It runs on Azure Databricks, but AMC does not need it.
 
+## Contributing
+
+AMC is open to read, use and discuss. Issues and feedback are welcome. Code and spec changes are written by the author only, so pull requests from outside are not accepted for now.
+
 ## License
 
 - Code (`amc.py`, `tests/`, `examples/`): [Apache 2.0](LICENSE). It includes a patent grant, which many companies ask for. See also [NOTICE](NOTICE).
 - v1.0.0 was released under MIT. That release keeps its MIT license. Code from v1.1 on is Apache 2.0.
 - Spec and docs (`SPEC.md`, `README.md`): [CC BY 4.0](LICENSE-SPEC.md). You may reuse them. You must credit the author.
+- Copyright (c) 2026 Solar2 LLC. Author: Bruce Lanskiy.
 
 ## Cite
 
