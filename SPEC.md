@@ -315,8 +315,13 @@ AMC is model-agnostic and storage-agnostic. It needs no database, vector store o
 | `verify` | `verify(folder)` returns `(ok, errors, changes_md)` | Checks the delta |
 | `promote --by NAME` | `promote(folder, by)` returns `(ok, errors, message)` | Applies it. Never prompts. |
 | `view --topic T` | `view(folder, topics)` returns markdown | A topic slice, sorted and stable |
+| `view --history` | `view(folder, topics, history=True)` | Every fact with the notes it was valid, for past-date questions |
 | `render` | | Regenerates `checkpoint.md` |
 | `init`, `migrate` | | New ledger, or convert a 1.0 folder |
+
+`amc_mcp.py` is an optional MCP server over Streamable HTTP or stdio. It exposes reading,
+notes, deltas and verify to the agent, but no promote. People promote on its review page, bound
+to the draft they saw, or with `amc.py promote`. This keeps the gate (section 9) outside the model.
 
 `examples/icm/` shows one integration: AMC as a helper stage in an ICM workspace. `examples/sample/` is a small
 folder with a delta waiting.
