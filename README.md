@@ -33,7 +33,46 @@ python amc.py view    /tmp/amc-demo --topic budget
 
 From Python: `import amc`, then `amc.verify(folder)`, `amc.promote(folder, by)` and `amc.view(folder, topics)`.
 
+For questions about a past date, `python amc.py view /tmp/amc-demo --history` lists every fact,
+old ones too, with the notes it was valid. If a note's first line has a date (YYYY-MM-DD), the date is shown.
+
 On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ /E /I` and use `%TEMP%\amc-demo`.
+
+## MCP server (any agent, over HTTP)
+
+`amc_mcp.py` gives any MCP client the AMC tools. It speaks Streamable HTTP, so it works with
+clients that do not run local servers, such as Copilot Studio, Azure AI Foundry, Amazon Bedrock AgentCore
+and Databricks. It also speaks stdio for local clients like Claude Code.
+
+It is free and runs in your own environment, on your own storage. There is no hosted service.
+The root folder can be a local disk, a mounted file share or data lake, or a Unity Catalog volume path where it is mounted.
+
+```
+pip install -r requirements-mcp.txt        # Python 3.10+
+export AMC_AGENT_TOKEN=change-me-agent     # the agent sends this
+export AMC_REVIEWER_TOKEN=change-me-human  # only people get this
+python amc_mcp.py --root /path/to/memory --host 0.0.0.0 --port 8765
+```
+
+- The agent connects to `http://HOST:8765/mcp` and sends `Authorization: Bearer <agent token>` or `X-API-Key: <agent token>`.
+- Tools: `list_folders`, `status`, `view` (with `topics`, `include_all`, `history`), `add_note`, `write_delta`, `verify`, `init`.
+- Each memory folder is a subfolder of the root. Paths cannot leave the root.
+- Local only? Leave out `--host`. It listens on 127.0.0.1. Behind a proxy, add `--allowed-host your.host.name`.
+- Local client over stdio: `python amc_mcp.py --root /path/to/memory --transport stdio`.
+
+**The agent cannot approve its own memory.** There is no promote tool. A person promotes in one of two ways:
+
+1. The review page at `http://HOST:8765/review?folder=NAME`. Log in with any user name and the reviewer token.
+   It shows the change report and an "Approve and promote" button.
+2. The command line: `python amc.py promote /path/to/memory/NAME --by YourName`.
+
+The review page approves the exact draft the reviewer saw. If the agent changes the draft after that, the
+approval is refused. The two tokens must be different, or the server will not start. Without
+`AMC_REVIEWER_TOKEN` the review page is off. A script can also promote with
+`POST /review/promote` (JSON: `folder`, `draft_hash`, `by`) and the reviewer token as a Bearer token.
+
+Put the server behind HTTPS (a reverse proxy or your platform's ingress) before you expose it.
+Keep the reviewer token out of agent prompts, tools and logs.
 
 ## What is in this repo
 
@@ -41,9 +80,10 @@ On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ 
 |---|---|
 | `SPEC.md` | The AMC spec, v1.1 draft |
 | `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`. Standard library only. |
+| `amc_mcp.py` | MCP server (Streamable HTTP and stdio) with a review page for people. Needs `requirements-mcp.txt`. |
 | `examples/sample/` | A tiny memory folder with a delta waiting |
 | `examples/icm/` | Example integration: AMC in an ICM workspace |
-| `tests/` | `python -m unittest discover tests` |
+| `tests/` | `python -m unittest discover tests` (MCP tests run when the MCP SDK is installed) |
 
 ## Where it fits
 
@@ -73,7 +113,7 @@ AMC is open to read, use and discuss. Issues and feedback are welcome. Code and 
 
 ## License
 
-- Code (`amc.py`, `tests/`, `examples/`): [Apache 2.0](LICENSE). It includes a patent grant, which many companies ask for. See also [NOTICE](NOTICE).
+- Code (`amc.py`, `amc_mcp.py`, `tests/`, `examples/`): [Apache 2.0](LICENSE). It includes a patent grant, which many companies ask for. See also [NOTICE](NOTICE).
 - v1.0.0 was released under MIT. That release keeps its MIT license. Code from v1.1 on is Apache 2.0.
 - Spec and docs (`SPEC.md`, `README.md`): [CC BY 4.0](LICENSE-SPEC.md). You may reuse them. You must credit the author.
 - Copyright (c) 2026 Solar2 LLC. Author: Bruce Lanskiy.

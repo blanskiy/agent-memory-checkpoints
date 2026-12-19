@@ -256,5 +256,23 @@ class AmcTest(unittest.TestCase):
                                 "reason": "x", "also": ["a"]}])
         self.expect_error("at least 3 characters")
 
+    # --- history view ---
+
+    def test_history_shows_old_values_and_dates(self):
+        self.assertTrue(amc.promote(self.out, "Tester")[0])
+        note = self.out / "_archive" / "v2" / "0003-models.md"
+        lines = note.read_text(encoding="utf-8").splitlines()
+        note.write_text(lines[0] + " 2026-07-31\n" + "\n".join(lines[1:]) + "\n", encoding="utf-8")
+        text = amc.view(self.out, ["evaluation"], history=True)
+        self.assertIn("**judge_model** [F0002]: DeepSeek | Valid from note 0001 until note 0003 (2026-07-31), "
+                      "replaced by F0004.", text)
+        self.assertIn("**judge_model** [F0004]: Qwen 3.5 | Valid from note 0003 (2026-07-31) until now.", text)
+        self.assertNotIn("## budget", text)
+        r = run("view", str(self.out), "--history")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("## budget", r.stdout)
+        self.assertEqual(run("view", str(self.out), "--history", "--all").returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
