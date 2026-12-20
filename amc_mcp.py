@@ -16,7 +16,7 @@ review page with the reviewer token, or with `amc.py promote --by NAME`.
 The review page is bound to the exact draft the reviewer saw (its hash), so a
 draft changed after review is not promoted.
 
-Copyright (c) 2026 Solar2 LLC. Author: Bruce Lanskiy. Licensed under the Apache License, Version 2.0.
+Copyright (c) 2026 Solar 2 LLC. Author: Bruce Lanskiy. Licensed under the Apache License, Version 2.0.
 See LICENSE and NOTICE.
 """
 import argparse

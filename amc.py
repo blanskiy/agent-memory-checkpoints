@@ -22,7 +22,7 @@ writes changes.md. promote applies it for real, after a human gives a name.
 Commit files are named NNNN-short-name.md. Tokens are estimated as characters / 4.
 Standard library only. Exit code 1 means a check failed.
 
-Copyright (c) 2026 Solar2 LLC. Author: Bruce Lanskiy. Licensed under the Apache License, Version 2.0.
+Copyright (c) 2026 Solar 2 LLC. Author: Bruce Lanskiy. Licensed under the Apache License, Version 2.0.
 See LICENSE and NOTICE.
 """
 import argparse
