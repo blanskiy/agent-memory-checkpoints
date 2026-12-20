@@ -112,6 +112,15 @@ class McpTest(unittest.TestCase):
             self.assertIn("team/agent1", text)
             err, text = self.call(c, "view", folder="demo", history=True)
             self.assertIn("# Memory history", text)
+            err, text = self.call(c, "view", folder="demo", as_of="2026-08-01")
+            self.assertFalse(err, text)
+            self.assertIn("# Memory as of 2026-08-01", text)
+            err, text = self.call(c, "view", folder="demo", keys=["judge_model"])
+            self.assertFalse(err, text)
+            self.assertIn("judge_model", text)
+            self.assertNotIn("design", text)
+            err, text = self.call(c, "view", folder="demo", as_of="soon")
+            self.assertTrue(err)
 
     # --- review side ---
 

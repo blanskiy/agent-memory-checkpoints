@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v1.1.
+"""AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v1.2.
 
-Incremental, verified memory checkpoints for AI agents. See SPEC.md.
+Incremental, verified memory checkpoints for AI agents. See SPEC.md (v1.2).
 
     python amc.py status  <memory_folder> [--max-files 10] [--max-tokens 8000]
     python amc.py verify  <memory_folder>
     python amc.py promote <memory_folder> --by NAME
     python amc.py render  <memory_folder>
-    python amc.py view    <memory_folder> [--topic T ...] [--all | --history]
+    python amc.py view    <memory_folder> [--topic T ...] [--key K ...] [--version N]
+                          [--all | --history | --as-of YYYY-MM-DD]
+    python amc.py stamp   <memory_folder>
     python amc.py init    <memory_folder> [--token-budget 6000]
     python amc.py migrate <memory_folder> [--topic general]
 
@@ -19,7 +21,7 @@ only _checkpoint_draft/delta.jsonl: a short list of operations for the notes
 since the last checkpoint. verify applies the delta in memory, checks it and
 writes changes.md. promote applies it for real, after a human gives a name.
 
-Commit files are named NNNN-short-name.md. Tokens are estimated as characters / 4.
+Commit files are named NNNN-short-name.md (four or more digits). Tokens are estimated as characters / 4.
 Standard library only. Exit code 1 means a check failed.
 
 Copyright (c) 2026 Solar 2 LLC. Author: Bruce Lanskiy. Licensed under the Apache License, Version 2.0.
@@ -40,8 +42,14 @@ try:
 except AttributeError:
     pass
 
-AMC_VERSION = "1.1"
-COMMIT_RE = re.compile(r"^(\d{4})-.+\.md$")
+AMC_VERSION = "1.2"
+# A note is NNNN-short-name.md: four or more digits. 10000-x.md is a note too.
+COMMIT_RE = re.compile(r"^(\d{4,})-.+\.md$")
+NEAR_MISS_RE = re.compile(r"^\d{1,3}-.+\.md$")  # looks like a note, is not one
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+VERSION_DIR_RE = re.compile(r"^v(\d+)$")
+SNAPSHOT_DIR = "snapshot"
+SNAPSHOT_EVERY = 25  # default: a full ledger snapshot in the archive every 25 versions
 TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,79}$")
 LEDGER = "ledger"
@@ -132,19 +140,24 @@ class Ledger:
     @classmethod
     def empty(cls, budget=6000):
         return cls({"amc": AMC_VERSION, "version": 0, "covers_through": 0, "next_id": 1,
-                    "token_budget": budget, "approved_by": "", "approved_on": "",
-                    "ledger_hash": "", "topics": {}}, {})
+                    "token_budget": budget, "snapshot_every": SNAPSHOT_EVERY,
+                    "approved_by": "", "approved_on": "", "ledger_hash": "", "topics": {}}, {})
 
     @classmethod
     def load(cls, out):
-        mpath = out / LEDGER / MANIFEST
+        return cls.load_dir(out / LEDGER)
+
+    @classmethod
+    def load_dir(cls, ledger_dir):
+        """Load a manifest and its topic files from one folder (ledger/ or an archive snapshot)."""
+        mpath = ledger_dir / MANIFEST
         if not mpath.exists():
             return None
         try:
             manifest = json.loads(mpath.read_text(encoding="utf-8"))
         except json.JSONDecodeError as e:
             raise ValueError(f"{mpath.name} is not valid JSON: {e}")
-        facts = {t: read_jsonl(out / LEDGER / f"{t}.jsonl") for t in manifest.get("topics", {})}
+        facts = {t: read_jsonl(ledger_dir / f"{t}.jsonl") for t in manifest.get("topics", {})}
         return cls(manifest, facts)
 
     def all_facts(self):
@@ -201,7 +214,7 @@ class Ledger:
 
 # ---------- views ----------
 
-def render(ledger, topics=None, include_all=False, title=True):
+def render(ledger, topics=None, include_all=False, title=True, keys=None):
     """Markdown view of the ledger. Generated, never hand-written."""
     m = ledger.manifest
     lines = []
@@ -213,7 +226,10 @@ def render(ledger, topics=None, include_all=False, title=True):
     for t in sorted(ledger.facts):
         if topics and t not in topics:
             continue
-        rows = [f for f in ledger.facts[t] if include_all or f["status"] == "active"]
+        rows = [f for f in ledger.facts[t] if (include_all or f["status"] == "active")
+                and (not keys or f["key"] in keys)]
+        if keys and not rows:
+            continue
         desc = m["topics"].get(t, {}).get("description", "")
         lines.append(f"## {t}" + (f": {desc}" if desc else ""))
         lines.append("")
@@ -229,42 +245,107 @@ def render(ledger, topics=None, include_all=False, title=True):
 DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
 
-def note_dates(out):
-    """Note file name -> date, for archived notes whose first line holds a YYYY-MM-DD date."""
+def note_num(name):
+    """The number of a note file name, or -1 if it is not a note."""
+    m = COMMIT_RE.match(name or "")
+    return int(m.group(1)) if m else -1
+
+
+def by_number(names):
+    """Note names sorted by their number (so 10000 comes after 9999)."""
+    return sorted(names, key=lambda n: (note_num(n), n))
+
+
+def note_date(path):
+    """The first YYYY-MM-DD date in a note's first line, or None."""
+    m = DATE_RE.search(read_text(path).split("\n", 1)[0])
+    return m.group(1) if m else None
+
+
+def archived_notes(out):
+    """Every archived note, name -> path, from the _archive/v*/ folders."""
     found = {}
     arch = out / "_archive"
     if not arch.exists():
         return found
-    for p in arch.glob("v*/[0-9][0-9][0-9][0-9]-*.md"):
-        first = read_text(p).split("\n", 1)[0]
-        m = DATE_RE.search(first)
-        if m:
-            found[p.name] = m.group(1)
+    for d in arch.iterdir():
+        if d.is_dir() and d.name.startswith("v"):
+            for p in d.iterdir():
+                if p.is_file() and COMMIT_RE.match(p.name):
+                    found[p.name] = p
     return found
 
 
-def render_history(ledger, out, topics=None):
+def note_dates(out):
+    """Note file name -> date, for archived notes whose first line holds a YYYY-MM-DD date."""
+    found = {}
+    for name, path in archived_notes(out).items():
+        d = note_date(path)
+        if d:
+            found[name] = d
+    return found
+
+
+def newest_source(f):
+    src = by_number(f.get("source", []))
+    return src[-1] if src else None
+
+
+def oldest_source(f):
+    src = by_number(f.get("source", []))
+    return src[0] if src else None
+
+
+class FactDates:
+    """When each fact was valid, as dates.
+
+    AMC 1.2 stamps valid_from and valid_to into facts at promote, so this reads no files.
+    For an older fact without stamps it falls back to the dates in the first lines of the
+    archived notes, read once, only when first needed.
+    """
+
+    def __init__(self, ledger, out):
+        self.by_id = {f["id"]: f for f in ledger.all_facts()}
+        self.out = out
+        self._notes = None
+
+    def note(self, name):
+        if name is None:
+            return None
+        if self._notes is None:
+            self._notes = note_dates(self.out) if self.out is not None else {}
+        return self._notes.get(name)
+
+    def start(self, f):
+        if "valid_from" in f:
+            return f["valid_from"]
+        return self.note(oldest_source(f) if f["status"] == "dropped" else newest_source(f))
+
+    def end(self, f):
+        if f["status"] == "active":
+            return None
+        if "valid_to" in f:
+            return f["valid_to"]
+        if f["status"] == "superseded":
+            nxt = self.by_id.get(f.get("superseded_by"))
+            return self.start(nxt) if nxt else None
+        return self.note(newest_source(f))
+
+
+def _mark(name, date):
+    num = name.split("-", 1)[0] if name else "?"
+    return f"{num} ({date})" if date else num
+
+
+def render_history(ledger, out, topics=None, keys=None):
     """Every fact the memory ever held, with when it was valid. Generated, never hand-written.
 
     A fact is valid from its newest source note. A superseded fact is valid until the note
     of the fact that replaced it. A dropped fact shows when it was open. Dates come from the
-    first line of each archived note, when it has one. Note numbers are always shown.
+    fact itself (AMC 1.2) or from the first line of each archived note. Note numbers are
+    always shown.
     """
-    dates = note_dates(out)
-    by_id = {f["id"]: f for f in ledger.all_facts()}
-
-    def mark(name):
-        num = name[:4]
-        return f"{num} ({dates[name]})" if name in dates else num
-
-    def newest(f):
-        src = sorted(f.get("source", []))
-        return mark(src[-1]) if src else "?"
-
-    def oldest(f):
-        src = sorted(f.get("source", []))
-        return mark(src[0]) if src else "?"
-
+    fd = FactDates(ledger, out)
     m = ledger.manifest
     lines = [f"# Memory history, checkpoint v{m['version']}", "",
              f"Generated by amc.py from ledger/ and _archive/. Do not edit. "
@@ -273,33 +354,93 @@ def render_history(ledger, out, topics=None):
     for t in sorted(ledger.facts):
         if topics and t not in topics:
             continue
-        rows = ledger.facts[t]
+        rows = [f for f in ledger.facts[t] if not keys or f["key"] in keys]
+        if keys and not rows:
+            continue
         desc = m["topics"].get(t, {}).get("description", "")
         lines += [f"## {t}" + (f": {desc}" if desc else ""), ""]
         if not rows:
             lines.append("- none")
         for f in sorted(rows, key=lambda f: (f["key"], fid_num(f["id"]))):
             if f["status"] == "active":
-                when = f"Valid from note {newest(f)} until now."
+                when = f"Valid from note {_mark(newest_source(f), fd.start(f))} until now."
             elif f["status"] == "superseded":
-                nxt = by_id.get(f.get("superseded_by"), {})
-                when = (f"Valid from note {newest(f)} until note {newest(nxt)}, "
+                nxt = fd.by_id.get(f.get("superseded_by"), {})
+                when = (f"Valid from note {_mark(newest_source(f), fd.start(f))} until note "
+                        f"{_mark(newest_source(nxt), fd.end(f))}, "
                         f"replaced by {f.get('superseded_by', '?')}. Why: {f.get('reason', '')}")
             else:
-                when = (f"Open from note {oldest(f)} until note {newest(f)}, then dropped. "
+                when = (f"Open from note {_mark(oldest_source(f), fd.start(f))} until note "
+                        f"{_mark(newest_source(f), fd.end(f))}, then dropped. "
                         f"Why: {f.get('reason', '')}")
             lines.append(f"- **{f['key']}** [{f['id']}]: {f['value']} | {when}")
         lines.append("")
     return "\n".join(lines)
 
 
+def render_as_of(ledger, out, date, topics=None, keys=None):
+    """The facts in force on one date. Generated, never hand-written.
+
+    A fact is in force on a date when it became valid on or before that date and was not
+    yet replaced or dropped. The script does the date logic, so the agent does not have to.
+    Facts with no known date are listed apart, never hidden.
+    """
+    fd = FactDates(ledger, out)
+    m = ledger.manifest
+    lines = [f"# Memory as of {date}, checkpoint v{m['version']}", "",
+             f"Generated by amc.py. Do not edit. The facts in force on {date}: valid on or "
+             f"before that date and not yet replaced or dropped.", ""]
+    undated = []
+    shown = 0
+    for t in sorted(ledger.facts):
+        if topics and t not in topics:
+            continue
+        rows = []
+        for f in sorted(ledger.facts[t], key=lambda f: (f["key"], fid_num(f["id"]))):
+            if keys and f["key"] not in keys:
+                continue
+            start, end = fd.start(f), fd.end(f)
+            if end is not None and end <= date:
+                continue
+            if start is None:
+                if f["status"] == "active" or end is not None:
+                    undated.append(f)
+                continue
+            if start > date:
+                continue
+            span = f"since {start}" + (f", until {end}" if end else "")
+            rows.append(f"- **{f['key']}**: {f['value']} [{f['id']}] ({span})")
+        if rows:
+            desc = m["topics"].get(t, {}).get("description", "")
+            lines += [f"## {t}" + (f": {desc}" if desc else ""), ""] + rows + [""]
+            shown += len(rows)
+    if not shown:
+        lines += ["- none", ""]
+    if undated:
+        lines += ["## Facts with no known date", "",
+                  "These may or may not apply on that date. Their notes carry no date."] + \
+                 [f"- **{f['topic']}/{f['key']}**: {f['value']} [{f['id']}] ({f['status']})"
+                  for f in undated] + [""]
+    return "\n".join(lines)
+
+
 # ---------- applying a delta ----------
 
-def apply_delta(ledger, ops, pending, version):
+def apply_delta(ledger, ops, pending, version, dates=None):
     """Apply delta ops to a copy of the ledger.
 
+    pending: [(number, path)] of the new notes. dates: note name -> YYYY-MM-DD from the
+    note's first line (read from pending when not given). New and closed facts get
+    valid_from / valid_to from those dates (AMC 1.2).
     Returns (new_ledger, errors, report, touched_topics). The input ledger is not changed.
     """
+    if dates is None:
+        dates = {p.name: note_date(p) for _, p in pending}
+
+    def when(names):
+        newest = by_number(names)
+        return dates.get(newest[-1]) if newest else None
+
     new = Ledger(copy.deepcopy(ledger.manifest), copy.deepcopy(ledger.facts))
     errors = []
     report = {"topic": [], "add": [], "update": [], "drop": [], "skip": [], "redact": [], "scrubbed": []}
@@ -408,12 +549,14 @@ def apply_delta(ledger, ops, pending, version):
             fid = f"F{new.manifest['next_id']:04d}"
             new.manifest["next_id"] += 1
             fact = {"id": fid, "topic": topic, "key": key, "value": value, "status": "active",
-                    "source": src, "version": version}
+                    "source": src, "version": version, "valid_from": when(src)}
             fact["hash"] = fact_hash(fact)
             if kind == "update":
                 old_text = current["value"]
                 current["status"] = "superseded"
                 current["superseded_by"] = fid
+                current["valid_to"] = fact["valid_from"]
+                current["closed_in"] = version
                 current["reason"] = op["reason"].strip()
                 current["hash"] = fact_hash(current)
                 report["update"].append(dict(fact, old_id=current["id"], old_value=old_text,
@@ -428,6 +571,8 @@ def apply_delta(ledger, ops, pending, version):
                 errors.append(f"{where}: {topic}/{key} has no active fact to drop")
                 continue
             current["status"] = "dropped"
+            current["valid_to"] = when(src)
+            current["closed_in"] = version
             current["reason"] = op["reason"].strip()
             current["source"] = current["source"] + [s for s in src if s not in current["source"]]
             current["hash"] = fact_hash(current)
@@ -523,10 +668,12 @@ def check_draft(out):
 
     src = lambda x: ", ".join(x.get("source", []))
     section("New topics", rep["topic"], lambda x: f"- {x['topic']}: {x.get('description', '')}")
-    section("Added", rep["add"], lambda f: f"- {f['id']} {f['topic']}/{f['key']}: {f['value']} ({src(f)})")
+    since = lambda f: f", from {f['valid_from']}" if f.get("valid_from") else ""  # noqa: E731
+    section("Added", rep["add"],
+            lambda f: f"- {f['id']} {f['topic']}/{f['key']}: {f['value']} ({src(f)}{since(f)})")
     section("Updated", rep["update"],
             lambda f: f"- {f['topic']}/{f['key']}: was '{f['old_value']}' [{f['old_id']}], "
-                      f"now '{f['value']}' [{f['id']}]. Why: {f['reason']} ({src(f)})")
+                      f"now '{f['value']}' [{f['id']}]. Why: {f['reason']} ({src(f)}{since(f)})")
     section("Dropped", rep["drop"],
             lambda f: f"- {f['id']} {f['topic']}/{f['key']}: {f['value']}. Why: {f['reason']}")
     section("Skipped notes", rep["skip"], lambda x: f"- {src(x)}: {x.get('reason', '')}")
@@ -574,6 +721,135 @@ def scrub_archive(out, strings):
 
 
 
+# ---------- versions: snapshots and replay ----------
+
+def snapshot_every(manifest):
+    """Versions between full ledger snapshots in the archive. 0 = the 1.1 full-copy archive."""
+    try:
+        return max(0, int(manifest.get("snapshot_every", SNAPSHOT_EVERY)))
+    except (TypeError, ValueError):
+        return SNAPSHOT_EVERY
+
+
+def archived_versions(out):
+    """Sorted numbers of the _archive/vN/ folders."""
+    arch = out / "_archive"
+    if not arch.exists():
+        return []
+    return sorted(int(m.group(1)) for d in arch.iterdir()
+                  if d.is_dir() and (m := VERSION_DIR_RE.match(d.name)))
+
+
+def rebuild(folder, version):
+    """The ledger as it was right after checkpoint `version` was promoted.
+
+    Starts from the nearest full snapshot at or before that version (or from an empty
+    ledger) and replays the archived deltas with their archived notes. Checks each step
+    against the archived manifest hash when one exists. Reads only the archive.
+    """
+    out = Path(folder)
+    cur = Ledger.load(out)
+    if cur is None:
+        raise ValueError("No ledger. Run init or migrate.")
+    now = int(cur.manifest.get("version", 0))
+    version = int(version)
+    if version == now:
+        return cur
+    if not 0 <= version < now:
+        raise ValueError(f"No version {version}. This folder has versions 0 to {now}.")
+    arch = out / "_archive"
+    snaps = [v for v in archived_versions(out)
+             if v <= version and (arch / f"v{v}" / SNAPSHOT_DIR / MANIFEST).exists()]
+    if snaps:
+        base = max(snaps)
+        ledger = Ledger.load_dir(arch / f"v{base}" / SNAPSHOT_DIR)
+    else:
+        if (arch / "v1.0").exists():
+            raise ValueError("This folder was migrated from AMC 1.0 and has no snapshot at or "
+                             f"before v{version}, so that version cannot be rebuilt.")
+        base = 0
+        ledger = Ledger.empty(int(cur.manifest.get("token_budget", 6000)))
+        first = arch / "v1" / "previous-manifest.json"
+        if first.exists():  # version 0 as init left it, maybe with empty topics
+            m0 = json.loads(read_text(first))
+            if any(meta.get("facts", 0) for meta in m0.get("topics", {}).values()):
+                raise ValueError("Version 0 already held facts and there is no snapshot, "
+                                 f"so v{version} cannot be rebuilt.")
+            ledger = Ledger(m0, {t: [] for t in m0.get("topics", {})})
+    if version == base:
+        return ledger
+    # A redact rewrites old text in the archive, so versions before it cannot match their old hash.
+    redact_after = set()
+    for v in range(base + 1, now + 1):
+        d = arch / f"v{v}" / DELTA
+        if d.exists() and '"redact"' in read_text(d):
+            redact_after.add(v)
+    for v in range(base + 1, version + 1):
+        d = arch / f"v{v}"
+        if not (d / DELTA).exists():
+            raise ValueError(f"Cannot rebuild v{version}: _archive/v{v}/{DELTA} is missing.")
+        ops = read_jsonl(d / DELTA)
+        pending = sorted((note_num(p.name), p) for p in d.iterdir()
+                         if p.is_file() and COMMIT_RE.match(p.name))
+        new, errors, _, _ = apply_delta(ledger, ops, pending, v)
+        if errors:
+            raise ValueError(f"Cannot rebuild v{v}: {errors[0]}")
+        nxt = arch / f"v{v + 1}" / "previous-manifest.json"
+        meta = cur.manifest if v == now else (
+            json.loads(nxt.read_text(encoding="utf-8")) if nxt.exists() else None)
+        if meta:
+            for k in ("approved_by", "approved_on", "token_budget"):
+                if k in meta:
+                    new.manifest[k] = meta[k]
+            if (meta.get("ledger_hash") and not any(r > v for r in redact_after)
+                    and meta["ledger_hash"] != new.manifest["ledger_hash"]):
+                raise ValueError(f"Rebuilt v{v} does not match its archived manifest "
+                                 f"(ledger hash). The archive was changed.")
+        ledger = new
+    return ledger
+
+
+def stamp(folder):
+    """Save valid_from / valid_to dates into facts that do not have them yet (AMC 1.1 folders).
+
+    Dates come from the first line of the archived notes, read once. Fact hashes do not
+    cover dates, so the ledger hash stays the same. The old topic files are kept in
+    _archive/stamp-vN/ first. Returns (count of facts changed, message).
+    """
+    out = Path(folder)
+    ledger = Ledger.load(out)
+    if ledger is None:
+        raise ValueError("No ledger. Run init or migrate.")
+    bad = ledger.integrity_errors()
+    if bad:
+        raise ValueError("Ledger integrity check failed. Fix it first: " + bad[0])
+    fd = FactDates(ledger, out)
+    plan = []
+    for f in ledger.all_facts():
+        add = {}
+        if "valid_from" not in f:
+            add["valid_from"] = fd.start(f)
+        if f["status"] != "active" and "valid_to" not in f:
+            add["valid_to"] = fd.end(f)
+        if add:
+            plan.append((f, add))
+    if not plan:
+        return 0, "Every fact already has its dates. Nothing to do."
+    touched = sorted({f["topic"] for f, _ in plan})
+    backup = out / "_archive" / f"stamp-v{ledger.manifest['version']}"
+    if backup.exists():
+        raise ValueError(f"{backup} already exists. Stopping so nothing is overwritten.")
+    backup.mkdir(parents=True)
+    for t in touched:
+        shutil.copy2(out / LEDGER / f"{t}.jsonl", backup / f"previous-{t}.jsonl")
+    for f, add in plan:
+        f.update(add)
+    ledger.save(out, topics=touched)
+    known = sum(1 for _, add in plan if add.get("valid_from"))
+    return len(plan), (f"Saved dates in {len(plan)} facts ({known} with a known start date). "
+                       f"Old topic files are in {backup}.")
+
+
 # ---------- Python API ----------
 # Call these from code. They print nothing and return errors as a list.
 
@@ -602,26 +878,44 @@ def promote(folder, by):
         return False, [f"{arch} already exists. Stopping so nothing is overwritten."], ""
     arch.mkdir(parents=True)
 
-    # keep the old state of what changes, then move the covered notes
+    # Keep the old manifest, then move the covered notes. With snapshot_every = 0 (the 1.1
+    # behaviour) also keep full copies of every touched topic file and of checkpoint.md.
+    # Otherwise the archived deltas plus a full snapshot every N versions rebuild any version.
+    every = snapshot_every(new.manifest)
     shutil.copy2(out / LEDGER / MANIFEST, arch / "previous-manifest.json")
-    for t in touched:
-        if (out / LEDGER / f"{t}.jsonl").exists():
-            shutil.copy2(out / LEDGER / f"{t}.jsonl", arch / f"previous-{t}.jsonl")
-    if (out / "checkpoint.md").exists():
-        shutil.move(str(out / "checkpoint.md"), str(arch / "previous-checkpoint.md"))
+    if every == 0:
+        for t in touched:
+            if (out / LEDGER / f"{t}.jsonl").exists():
+                shutil.copy2(out / LEDGER / f"{t}.jsonl", arch / f"previous-{t}.jsonl")
+        if (out / "checkpoint.md").exists():
+            shutil.move(str(out / "checkpoint.md"), str(arch / "previous-checkpoint.md"))
     for p in covered:
         shutil.move(str(p), str(arch / p.name))
 
+    today = datetime.date.today().isoformat()
     new.manifest["approved_by"] = str(by).strip()
-    new.manifest["approved_on"] = datetime.date.today().isoformat()
+    new.manifest["approved_on"] = today
+    for f in new.all_facts():  # when the gate recorded each new or closed fact
+        if f.get("version") == version and "recorded_on" not in f:
+            f["recorded_on"] = today
+        if f.get("closed_in") == version and "closed_on" not in f:
+            f["closed_on"] = today
     new.save(out, topics=touched)  # incremental: only touched topics are rewritten
     write_text(out / "checkpoint.md", render(new))
+    if every and version % every == 0:
+        snap = arch / SNAPSHOT_DIR
+        snap.mkdir()
+        for p in sorted((out / LEDGER).iterdir()):
+            if p.is_file():
+                shutil.copy2(p, snap / p.name)
     write_text(arch / "changes.md", report)
     shutil.move(str(out / DRAFT / DELTA), str(arch / DELTA))
     if (out / DRAFT / "changes.md").exists():
         (out / DRAFT / "changes.md").unlink()   # a copy is saved in the archive
     msg = (f"Checkpoint v{version} is live. {len(covered)} notes moved to {arch}. "
            f"Topics rewritten: {', '.join(sorted(touched)) or 'none'}.")
+    if every and version % every == 0:
+        msg += f" Full ledger snapshot saved in {arch / SNAPSHOT_DIR}."
     if new.scrub:
         scrubbed = scrub_archive(out, new.scrub)
         msg += f" Redacted text removed from {len(scrubbed)} archived file(s)."
@@ -632,22 +926,44 @@ def promote(folder, by):
     return True, [], msg
 
 
-def view(folder, topics=None, include_all=False, history=False):
+def view(folder, topics=None, include_all=False, history=False, as_of=None, keys=None,
+         version=None):
     """Markdown of the given topics (all if None). Same input, same output.
 
-    history=True gives every fact with the notes it was valid, for past-date questions.
+    history=True gives every fact with the notes it was valid, for audits.
+    as_of="YYYY-MM-DD" gives only the facts in force on that date, for past-date questions.
+    keys limits any view to those fact keys (a key lookup).
+    version=N shows the memory as it was after checkpoint N, rebuilt from the archive.
     """
     out = Path(folder)
-    ledger = Ledger.load(out)
+    if sum(bool(x) for x in (include_all, history, as_of)) > 1:
+        raise ValueError("Pick one of include_all, history and as_of.")
+    if as_of is not None:
+        as_of = str(as_of).strip()
+        try:
+            if not ISO_DATE_RE.match(as_of):
+                raise ValueError
+            datetime.date.fromisoformat(as_of)
+        except ValueError:
+            raise ValueError(f"as_of must be a date like 2026-08-01, got '{as_of}'")
+    ledger = rebuild(out, version) if version is not None else Ledger.load(out)
     if ledger is None:
         raise ValueError("No ledger. Run init or migrate.")
     unknown = set(topics or []) - set(ledger.facts)
     if unknown:
         raise ValueError(f"Unknown topic(s): {', '.join(sorted(unknown))}")
     chosen = set(topics) if topics else None
+    keyset = set(keys) if keys else None
+    if keyset:
+        have = {f["key"] for t, rows in ledger.facts.items() if not chosen or t in chosen for f in rows}
+        missing = keyset - have
+        if missing:
+            raise ValueError(f"Unknown key(s): {', '.join(sorted(missing))}")
+    if as_of:
+        return render_as_of(ledger, out, as_of, topics=chosen, keys=keyset)
     if history:
-        return render_history(ledger, out, topics=chosen)
-    return render(ledger, topics=chosen, include_all=include_all)
+        return render_history(ledger, out, topics=chosen, keys=keyset)
+    return render(ledger, topics=chosen, include_all=include_all, keys=keyset)
 
 
 # ---------- commands ----------
@@ -671,9 +987,17 @@ def status(folder, max_files=10, max_tokens=8000):
         bad = ledger.integrity_errors()
         if bad:
             lines.append(f"WARNING: ledger integrity check failed ({len(bad)} problems). Run verify.")
+        undated = sum(1 for f in ledger.all_facts() if "valid_from" not in f)
+        if undated:
+            lines.append(f"Dates: {undated} facts have no saved dates. Run stamp once for fast "
+                         f"history and as-of views.")
     else:
         lines.append("Checkpoint: none yet (run init)")
     lines.append(f"New notes: {len(new)}, about {new_tokens} tokens")
+    odd = sorted(p.name for p in out.iterdir() if p.is_file() and NEAR_MISS_RE.match(p.name))
+    if odd:
+        lines.append(f"WARNING: {len(odd)} file(s) look like notes but are not counted. A note "
+                     f"name starts with four or more digits: " + ", ".join(odd[:5]))
     if (out / DRAFT).exists():
         lines.append(f"A draft is waiting in {DRAFT}/. Run verify, then promote.")
     reason = []
@@ -728,9 +1052,9 @@ def cmd_render(out):
     return 0
 
 
-def cmd_view(out, topics, include_all, history=False):
+def cmd_view(out, topics, include_all, history=False, as_of=None, keys=None, version=None):
     try:
-        print(view(out, topics, include_all, history))
+        print(view(out, topics, include_all, history, as_of=as_of, keys=keys, version=version))
     except ValueError as e:
         print(e)
         return 1
@@ -809,7 +1133,13 @@ def main():
     shown = v.add_mutually_exclusive_group()
     shown.add_argument("--all", action="store_true", help="include superseded and dropped facts")
     shown.add_argument("--history", action="store_true",
-                       help="every fact with the notes it was valid, for past-date questions")
+                       help="every fact with the notes and dates it was valid, for audits")
+    shown.add_argument("--as-of", metavar="YYYY-MM-DD",
+                       help="only the facts in force on that date, for past-date questions")
+    v.add_argument("--key", action="append", help="only facts with this key (repeat for more)")
+    v.add_argument("--version", type=int, help="the memory as it was after checkpoint N")
+    st = sub.add_parser("stamp", help="save dates into facts of a 1.1 folder (one time)")
+    st.add_argument("memory_folder")
     i = sub.add_parser("init", help="start an empty ledger")
     i.add_argument("memory_folder")
     i.add_argument("--token-budget", type=int, default=6000)
@@ -838,7 +1168,11 @@ def run(a, out):
     if a.cmd == "render":
         return cmd_render(out)
     if a.cmd == "view":
-        return cmd_view(out, a.topic, a.all, a.history)
+        return cmd_view(out, a.topic, a.all, a.history, a.as_of, a.key, a.version)
+    if a.cmd == "stamp":
+        count, msg = stamp(out)
+        print(msg)
+        return 0
     if a.cmd == "init":
         return cmd_init(out, a.token_budget)
     return cmd_migrate(out, a.topic)

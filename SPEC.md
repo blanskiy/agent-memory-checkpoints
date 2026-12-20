@@ -4,15 +4,21 @@
 
 | | |
 |---|---|
-| Version | 1.1 draft |
+| Version | 1.2 draft |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
-| Date | 2026-12-18 |
+| Date | 2026-12-20 |
 | License | This document: CC BY 4.0. Code: Apache 2.0. |
 | DOI | v1.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
 | Reference implementation | `amc.py` in this repo |
 | Example integration | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
 The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
+
+**New in 1.2.** Facts carry the dates they were valid, so a script answers "what was true on
+this date" (section 4.1) without reading old notes. The archive keeps a full ledger snapshot
+every N versions instead of a copy of each changed topic file at every version, and any version
+can be rebuilt (section 10). Note numbers may have more than four digits. Section 15 covers
+moving from 1.1.
 
 **New in 1.1.** The JSON ledger is now the source of truth, and `checkpoint.md` is generated
 from it. The ledger is split by topic, so an agent loads only what it needs. Every fact has a
@@ -51,7 +57,7 @@ changes are written by a model, so a script checks them and a human approves the
 | Term | Meaning |
 |---|---|
 | Memory folder | A folder an agent writes notes into, over time. For example a project's `memory/` folder, or an ICM stage's `output/`. |
-| Note | One commit file, named `NNNN-short-name.md`. Four digits, counting up. Never edited. |
+| Note | One commit file, named `NNNN-short-name.md`. Four or more digits, counting up. Never edited. A first line with a `YYYY-MM-DD` date gives the note its date. |
 | Ledger | `ledger/`: one JSONL file per topic plus `_manifest.json`. The source of truth. |
 | Topic | A named slice of the ledger, like `finance` or `regions`. One file. |
 | Fact | One line in a topic file: a key, a value, a status, its sources and a hash. |
@@ -74,7 +80,8 @@ memory-folder/
   0013-standup.md
   _checkpoint_draft/
     delta.jsonl          the next change set, waiting for the gate
-  _archive/v3/           notes, delta, change report and old topic files of checkpoint v3
+  _archive/v3/           notes, delta, change report and old manifest of checkpoint v3
+  _archive/v25/snapshot/ full copy of ledger/ after checkpoint v25 (every snapshot_every versions)
 ```
 
 ## 4. The read rule
@@ -88,6 +95,15 @@ Every agent that reads a memory folder MUST follow it.
 An agent that cannot choose topics MAY read `checkpoint.md` instead. Either way its load stays
 flat as the folder grows, and with topics it shrinks to the slice the task needs. This works
 like partition pruning in a data lake.
+
+### 4.1 Past dates and single facts
+
+For a question about a past date, the agent SHOULD ask for the facts in force on that date
+(`amc.py view --as-of 2026-08-01`, or the MCP `view` tool with `as_of`). A script picks the
+facts whose `valid_from` is on or before the date and whose `valid_to` is after it, so the model
+does not have to work out which period a date falls in. For one fact, the agent MAY ask by key
+(`--key`). Facts with no known date are listed apart, never hidden. The full history view
+(`--history`) stays for audits.
 
 ## 5. The ledger
 
@@ -110,19 +126,32 @@ like partition pruning in a data lake.
 | `reason` | Required for superseded and dropped facts. |
 | `hash` | First 16 hex characters of SHA-256 over the canonical JSON of `topic`, `key`, `value`, `status`. |
 | `redacted`, `redacted_in`, `redact_reason` | Set by a `redact` op: `true`, the checkpoint version, and why. |
+| `valid_from` | Date the fact became true: the date of its newest source note, or `null` if the note has no date. Set by the tool (1.2). |
+| `valid_to` | For a superseded or dropped fact: the date it stopped being true (the date of the note that replaced or dropped it). |
+| `closed_in` | The checkpoint that superseded or dropped it. |
+| `recorded_on`, `closed_on` | The dates the gate approved the fact and its closing. |
+
+`valid_from` and `valid_to` are the time a fact held in the world. `recorded_on` and `closed_on`
+are the time the memory learned it. Keeping both is a bitemporal record. The dates are not part
+of the fact hash, so 1.1 ledgers stay valid. They are derived from archived notes and can be
+checked against them.
 
 A topic MUST have at most one active fact per key. So "what is true now" is never ambiguous.
 
 ### 5.2 The manifest
 
 ```json
-{"amc": "1.1", "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
- "approved_by": "Bruce", "approved_on": "2026-12-18", "ledger_hash": "…",
+{"amc": "1.2", "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
+ "snapshot_every": 25, "approved_by": "Bruce", "approved_on": "2026-12-18", "ledger_hash": "…",
  "topics": {"budget": {"description": "Spend limits", "facts": 1, "active": 1, "hash": "…"}}}
 ```
 
 The topic hash covers the hashes of all its facts. The ledger hash covers all topic hashes.
 One hash compare tells a reader, or a cache, whether anything changed.
+
+`snapshot_every` (default 25) sets how often promote saves a full ledger snapshot (section 10).
+`0` keeps the 1.1 archive: a copy of every touched topic file and of `checkpoint.md` at every
+version.
 
 ## 6. Fact rules
 
@@ -219,16 +248,25 @@ their name. An automated run MAY promote, but it MUST say so in `approved_by`, f
 ## 10. Promote
 
 Promote runs verify again, then:
-1. Copies the manifest and every touched topic file to `_archive/vN/` as `previous-*`.
+1. Copies the manifest to `_archive/vN/previous-manifest.json`.
 2. Moves the applied notes, the delta and `changes.md` to `_archive/vN/`.
-3. Rewrites only the touched topic files, then the manifest, and stamps the gate.
+3. Rewrites only the touched topic files, then the manifest, and stamps the gate and the dates.
 4. Regenerates `checkpoint.md`.
+5. When N is a multiple of `snapshot_every`, copies the whole new `ledger/` to `_archive/vN/snapshot/`.
 
-If the delta has a `redact`, promote then removes the redacted text from the archive (6.1).
+If the delta has a `redact`, promote then removes the redacted text from the archive (6.1),
+snapshots included.
 
 Promote moves and copies. It MUST NOT delete. Untouched topic files stay byte for byte the
-same. Each `_archive/vN/delta.jsonl` is one entry in the change log, so the ledger can be
-replayed from version 1, just like a table log.
+same. Each `_archive/vN/delta.jsonl` is one entry in the change log. Any version is rebuilt
+from the nearest snapshot at or before it (or from version 0) by replaying the archived deltas
+with their archived notes, just like a table log. Each rebuilt step is checked against the
+ledger hash in the next version's `previous-manifest.json`. After a redact, versions before it
+show `[redacted]` and their old hash no longer matches, by design.
+
+With `snapshot_every = 0`, promote also copies every touched topic file and `checkpoint.md` to
+`_archive/vN/` as `previous-*`, as in 1.1. A 9,600-fact test folder with 240 versions kept
+122 MB of such copies; with snapshots every 25 versions the archive held 14 MB.
 
 ## 11. Conformance levels
 
@@ -315,7 +353,11 @@ AMC is model-agnostic and storage-agnostic. It needs no database, vector store o
 | `verify` | `verify(folder)` returns `(ok, errors, changes_md)` | Checks the delta |
 | `promote --by NAME` | `promote(folder, by)` returns `(ok, errors, message)` | Applies it. Never prompts. |
 | `view --topic T` | `view(folder, topics)` returns markdown | A topic slice, sorted and stable |
-| `view --history` | `view(folder, topics, history=True)` | Every fact with the notes it was valid, for past-date questions |
+| `view --as-of DATE` | `view(folder, topics, as_of="2026-08-01")` | Only the facts in force on that date |
+| `view --key K` | `view(folder, keys=["k"])` | Only facts with those keys (works with every view) |
+| `view --version N` | `view(folder, version=N)`, `rebuild(folder, N)` | The memory after checkpoint N, rebuilt from the archive |
+| `view --history` | `view(folder, topics, history=True)` | Every fact with the notes and dates it was valid, for audits |
+| `stamp` | `stamp(folder)` | Saves dates into the facts of a 1.1 folder, once |
 | `render` | | Regenerates `checkpoint.md` |
 | `init`, `migrate` | | New ledger, or convert a 1.0 folder |
 
@@ -326,18 +368,30 @@ to the draft they saw, or with `amc.py promote`. This keeps the gate (section 9)
 `examples/icm/` shows one integration: AMC as a helper stage in an ICM workspace. `examples/sample/` is a small
 folder with a delta waiting.
 
-## 15. From 1.0 to 1.1
+## 15. Moving between versions
+
+### From 1.0 to 1.1
 
 In 1.0 the model rewrote `checkpoint.json` and `checkpoint.md` each time, and the script
 checked that nothing was lost. In 1.1 the model writes only a delta, and the markdown is
 generated. `amc.py migrate` turns a 1.0 `checkpoint.json` into a ledger with one topic, using
 the old fact ids as keys. The old files move to `_archive/v1.0/`.
 
+### From 1.1 to 1.2
+
+A 1.1 folder works as is. New and closed facts get dates from the next promote on. Run
+`amc.py stamp` once to save dates into the older facts. It reads the archived notes, keeps the
+old topic files in `_archive/stamp-vN/`, and leaves every hash unchanged. Promote switches to
+the compact archive unless the manifest sets `snapshot_every` to `0`. Versions before the first
+archived delta (for example a 1.0 folder after `migrate`) cannot be rebuilt.
+
 ## 16. Limits and open questions
 
 - Verify checks structure, not truth. A wrong value can still pass. The gate is the guard.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
 - Token counts are estimates. One writer per folder is assumed.
+- Dates come from the first line of each note. A note without a date gives its facts no date,
+  and the as-of view lists them apart. Dates are not covered by the fact hash.
 - Redaction matches exact text. Rewordings in old notes need the reviewer's help (6.1).
   Copies outside the folder, such as Git history, table history or backups, are out of AMC's
   reach. Redact is not erasure on its own.
