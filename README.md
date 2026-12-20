@@ -3,6 +3,7 @@
 **Incremental, verified memory checkpoints for AI agents.**
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25389434.svg)](https://doi.org/10.5281/zenodo.25389434)
+[![Paper DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25437239.svg)](https://doi.org/10.5281/zenodo.25437239)
 
 Agents that keep memory in files have a problem. The folder keeps growing.
 Read it all and you pay in tokens and quality. Let the model summarize it and facts slowly go missing.
@@ -105,7 +106,9 @@ Prior art and what AMC adds are listed in section 12 of the spec.
 
 ## Status
 
-v1.0 is released (DOI above). v1.1, with the topic ledger and deltas, is a draft on main. A benchmark (growing folder versus AMC: tokens, cost, accuracy, stale facts) is in progress. It runs on Azure Databricks, but AMC does not need it.
+v1.1 is released, with the topic ledger and deltas. The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
+
+The white paper is a preprint on Zenodo: [Agent Memory Checkpoints: Verified, Risk-Gated Memory for File-Based AI Agents](https://doi.org/10.5281/zenodo.25437239).
 
 ## Contributing
 
@@ -116,8 +119,12 @@ AMC is open to read, use and discuss. Issues and feedback are welcome. Code and 
 - Code (`amc.py`, `amc_mcp.py`, `tests/`, `examples/`): [Apache 2.0](LICENSE). It includes a patent grant, which many companies ask for. See also [NOTICE](NOTICE).
 - v1.0.0 was released under MIT. That release keeps its MIT license. Code from v1.1 on is Apache 2.0.
 - Spec and docs (`SPEC.md`, `README.md`): [CC BY 4.0](LICENSE-SPEC.md). You may reuse them. You must credit the author.
-- Copyright (c) 2026 Solar2 LLC. Author: Bruce Lanskiy.
+- Copyright (c) 2026 Solar 2 LLC. Author: Bruce Lanskiy.
 
 ## Cite
 
-DOI: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). See also [CITATION.cff](CITATION.cff), or GitHub's "Cite this repository" button.
+Code and spec, v1.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433).
+
+White paper: Lanskiy, B. (2026). *Agent Memory Checkpoints: Verified, Risk-Gated Memory for File-Based AI Agents.* Zenodo. [10.5281/zenodo.25437239](https://doi.org/10.5281/zenodo.25437239)
+
+See also [CITATION.cff](CITATION.cff), or GitHub's "Cite this repository" button.
