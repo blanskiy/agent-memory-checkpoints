@@ -121,9 +121,11 @@ class AmcTest(unittest.TestCase):
         self.assertEqual((old["status"], old["superseded_by"]), ("superseded", "F0004"))
         arch = self.out / "_archive" / "v2"
         for name in ("0003-models.md", "0004-budget.md", "0005-standup.md", "delta.jsonl",
-                     "changes.md", "previous-manifest.json", "previous-evaluation.jsonl",
-                     "previous-checkpoint.md"):
+                     "changes.md", "previous-manifest.json"):
             self.assertTrue((arch / name).exists(), name)
+        # compact archive (1.2): no full copies of topic files or checkpoint.md
+        for name in ("previous-evaluation.jsonl", "previous-checkpoint.md"):
+            self.assertFalse((arch / name).exists(), name)
         self.assertFalse((self.out / "_checkpoint_draft").exists())
         md = (self.out / "checkpoint.md").read_text(encoding="utf-8")
         self.assertIn("**judge_model**: Qwen 3.5 [F0004]", md)
@@ -258,20 +260,196 @@ class AmcTest(unittest.TestCase):
 
     # --- history view ---
 
+    def date_notes(self):
+        """Put dates in the first lines of the sample notes (archived v1 notes and new ones)."""
+        for rel, date in (("_archive/v1/0001-plan.md", "2026-07-01"),
+                          ("_archive/v1/0002-data.md", "2026-07-02"),
+                          ("0003-models.md", "2026-07-31"), ("0004-budget.md", "2026-08-05")):
+            path = self.out / rel
+            lines = path.read_text(encoding="utf-8").splitlines()
+            path.write_text(lines[0] + " " + date + "\n" + "\n".join(lines[1:]) + "\n", encoding="utf-8")
+
     def test_history_shows_old_values_and_dates(self):
+        self.date_notes()
         self.assertTrue(amc.promote(self.out, "Tester")[0])
-        note = self.out / "_archive" / "v2" / "0003-models.md"
-        lines = note.read_text(encoding="utf-8").splitlines()
-        note.write_text(lines[0] + " 2026-07-31\n" + "\n".join(lines[1:]) + "\n", encoding="utf-8")
         text = amc.view(self.out, ["evaluation"], history=True)
-        self.assertIn("**judge_model** [F0002]: DeepSeek | Valid from note 0001 until note 0003 (2026-07-31), "
-                      "replaced by F0004.", text)
+        self.assertIn("**judge_model** [F0002]: DeepSeek | Valid from note 0001 (2026-07-01) until note "
+                      "0003 (2026-07-31), replaced by F0004.", text)
         self.assertIn("**judge_model** [F0004]: Qwen 3.5 | Valid from note 0003 (2026-07-31) until now.", text)
         self.assertNotIn("## budget", text)
         r = run("view", str(self.out), "--history")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("## budget", r.stdout)
         self.assertEqual(run("view", str(self.out), "--history", "--all").returncode, 2)
+
+    def test_history_falls_back_to_archived_note_dates(self):
+        self.assertTrue(amc.promote(self.out, "Tester")[0])
+        for f in amc.Ledger.load(self.out).all_facts():  # a 1.1 ledger has no saved dates
+            self.assertNotIn("valid_from", f) if f["version"] == 1 else None
+        note = self.out / "_archive" / "v2" / "0003-models.md"
+        lines = note.read_text(encoding="utf-8").splitlines()
+        note.write_text(lines[0] + " 2026-07-31\n" + "\n".join(lines[1:]) + "\n", encoding="utf-8")
+        ledger = amc.Ledger.load(self.out)
+        for f in ledger.all_facts():
+            f.pop("valid_from", None)
+            f.pop("valid_to", None)
+        text = amc.render_history(ledger, self.out, topics={"evaluation"})
+        self.assertIn("until note 0003 (2026-07-31), replaced by F0004.", text)
+
+    # --- 1.2: note numbers ---
+
+    def test_note_10000_is_counted(self):
+        (self.out / "10000-big.md").write_text("Big note\n", encoding="utf-8")
+        (self.out / "12-odd.md").write_text("Odd\n", encoding="utf-8")
+        text = amc.status(self.out)
+        self.assertIn("New notes: 4", text)
+        self.assertIn("look like notes but are not counted", text)
+        self.assertIn("12-odd.md", text)
+        self.expect_error("10000-big.md is not the source of any op")
+        write_delta(self.out, load_delta(self.out) + [
+            {"op": "skip", "source": ["10000-big.md"], "reason": "test"}])
+        ok, errors, _ = amc.promote(self.out, "Tester")
+        self.assertTrue(ok, errors)
+        self.assertEqual(amc.Ledger.load(self.out).manifest["covers_through"], 10000)
+        self.assertTrue((self.out / "_archive" / "v2" / "10000-big.md").exists())
+
+    # --- 1.2: dates, as-of view, key lookup ---
+
+    def test_promote_saves_dates_in_facts(self):
+        self.date_notes()
+        self.assertTrue(amc.promote(self.out, "Tester")[0])
+        by_id = {f["id"]: f for f in amc.Ledger.load(self.out).all_facts()}
+        self.assertEqual(by_id["F0004"]["valid_from"], "2026-07-31")
+        self.assertEqual(by_id["F0002"]["valid_to"], "2026-07-31")
+        self.assertEqual(by_id["F0002"]["closed_in"], 2)
+        today = amc.datetime.date.today().isoformat()
+        self.assertEqual((by_id["F0004"]["recorded_on"], by_id["F0002"]["closed_on"]), (today, today))
+        self.assertIn("from 2026-07-31", (self.out / "_archive" / "v2" / "changes.md").read_text(encoding="utf-8"))
+        self.assertEqual(amc.Ledger.load(self.out).integrity_errors(), [])
+
+    def test_as_of_view(self):
+        self.date_notes()
+        self.assertTrue(amc.promote(self.out, "Tester")[0])
+        july = amc.view(self.out, as_of="2026-07-15")
+        self.assertIn("**judge_model**: DeepSeek [F0002] (since 2026-07-01, until 2026-07-31)", july)
+        self.assertNotIn("Qwen", july)
+        self.assertNotIn("## budget", july)
+        aug = amc.view(self.out, as_of="2026-08-10")
+        self.assertIn("**judge_model**: Qwen 3.5 [F0004] (since 2026-07-31)", aug)
+        self.assertNotIn("DeepSeek", aug)
+        self.assertIn("## budget", aug)
+        self.assertIn("- none", amc.view(self.out, as_of="2026-06-01"))
+        one = amc.view(self.out, as_of="2026-08-10", keys=["judge_model"])
+        self.assertIn("Qwen 3.5", one)
+        self.assertNotIn("design", one)
+        with self.assertRaises(ValueError):
+            amc.view(self.out, as_of="2026-13-01")
+        with self.assertRaises(ValueError):
+            amc.view(self.out, keys=["no_such_key"])
+        r = run("view", str(self.out), "--as-of", "2026-07-15", "--key", "judge_model")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("DeepSeek", r.stdout)
+        self.assertEqual(run("view", str(self.out), "--as-of", "July").returncode, 1)
+
+    def test_as_of_lists_undated_facts_apart(self):
+        self.assertTrue(amc.promote(self.out, "Tester")[0])  # sample notes carry no dates
+        text = amc.view(self.out, as_of="2026-08-10")
+        self.assertIn("## Facts with no known date", text)
+        self.assertIn("evaluation/design", text)
+
+    def test_stamp_backfills_old_facts(self):
+        self.date_notes()
+        self.assertTrue(amc.promote(self.out, "Tester")[0])
+        before = amc.Ledger.load(self.out).manifest["ledger_hash"]
+        self.assertIn("Run stamp", amc.status(self.out))
+        count, msg = amc.stamp(self.out)
+        self.assertGreater(count, 0)
+        ledger = amc.Ledger.load(self.out)
+        by_id = {f["id"]: f for f in ledger.all_facts()}
+        self.assertEqual(by_id["F0001"]["valid_from"], "2026-07-01")
+        self.assertEqual(ledger.manifest["ledger_hash"], before)
+        self.assertEqual(ledger.integrity_errors(), [])
+        self.assertTrue((self.out / "_archive" / "stamp-v2").is_dir())
+        self.assertEqual(amc.stamp(self.out)[0], 0)
+        self.assertNotIn("Run stamp", amc.status(self.out))
+        self.assertEqual(run("stamp", str(self.out)).returncode, 0)
+
+    # --- 1.2: compact archive and rebuild ---
+
+    def test_snapshot_every_0_keeps_full_copies(self):
+        mpath = self.out / "ledger" / "_manifest.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["snapshot_every"] = 0
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        self.assertTrue(amc.promote(self.out, "Tester")[0])
+        arch = self.out / "_archive" / "v2"
+        self.assertTrue((arch / "previous-evaluation.jsonl").exists())
+        self.assertTrue((arch / "previous-checkpoint.md").exists())
+
+
+class RebuildTest(unittest.TestCase):
+    """A folder with many versions: every version can be rebuilt from snapshots and deltas."""
+
+    def setUp(self):
+        self.out = Path(tempfile.mkdtemp())
+        amc.Ledger.empty().save(self.out)
+        mpath = self.out / "ledger" / "_manifest.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["snapshot_every"] = 5
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        self.hashes = {0: amc.Ledger.load(self.out).manifest["ledger_hash"]}
+        for v in range(1, 13):
+            name = f"{v:04d}-n.md"
+            (self.out / name).write_text(f"Note 2026-01-{v:02d}\nvalue {v}\n", encoding="utf-8")
+            ops = [{"op": "topic", "topic": "t", "description": "test"}] if v == 1 else []
+            if v == 1:
+                ops.append({"op": "add", "topic": "t", "key": "k", "value": "v1", "source": [name]})
+            else:
+                ops.append({"op": "update", "topic": "t", "key": "k", "value": f"v{v}", "source": [name],
+                            "reason": "new value"})
+            write_delta(self.out, ops)
+            ok, errors, _ = amc.promote(self.out, f"person{v}")
+            self.assertTrue(ok, errors)
+            self.hashes[v] = amc.Ledger.load(self.out).manifest["ledger_hash"]
+
+    def tearDown(self):
+        shutil.rmtree(self.out)
+
+    def test_snapshots_every_5(self):
+        snaps = sorted(p.parent.parent.name for p in (self.out / "_archive").glob("v*/snapshot/_manifest.json"))
+        self.assertEqual(snaps, ["v10", "v5"])
+
+    def test_every_version_rebuilds_to_its_hash(self):
+        for v, h in self.hashes.items():
+            ledger = amc.rebuild(self.out, v)
+            self.assertEqual(ledger.manifest["ledger_hash"], h, v)
+            self.assertEqual(ledger.manifest["version"], v)
+        self.assertEqual(amc.rebuild(self.out, 7).manifest["approved_by"], "person7")
+        self.assertIn("**k**: v7", amc.view(self.out, version=7))
+        r = run("view", str(self.out), "--version", "3")
+        self.assertIn("**k**: v3", r.stdout)
+        with self.assertRaises(ValueError):
+            amc.rebuild(self.out, 99)
+
+    def test_rebuild_after_redact(self):
+        ledger = amc.Ledger.load(self.out)
+        f8 = next(f for f in ledger.all_facts() if f["value"] == "v8")
+        (self.out / "0013-erase.md").write_text("Erase v8\n", encoding="utf-8")
+        write_delta(self.out, [{"op": "redact", "id": f8["id"], "source": ["0013-erase.md"],
+                                "reason": "test erasure"}])
+        ok, errors, _ = amc.promote(self.out, "Tester")
+        self.assertTrue(ok, errors)
+        old = amc.rebuild(self.out, 8)  # older hashes no longer match: the text is gone
+        self.assertIn("[redacted]", amc.render(old))
+        self.assertNotIn("**k**: v8", amc.render(old))
+
+    def test_changed_archive_is_caught(self):
+        delta = self.out / "_archive" / "v8" / "delta.jsonl"
+        delta.write_text(delta.read_text(encoding="utf-8").replace('"v8"', '"other"'), encoding="utf-8")
+        self.assertEqual(amc.rebuild(self.out, 7).manifest["ledger_hash"], self.hashes[7])
+        with self.assertRaises(ValueError) as e:
+            amc.rebuild(self.out, 8)
+        self.assertIn("does not match", str(e.exception))
 
 
 if __name__ == "__main__":

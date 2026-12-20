@@ -34,8 +34,13 @@ python amc.py view    /tmp/amc-demo --topic budget
 
 From Python: `import amc`, then `amc.verify(folder)`, `amc.promote(folder, by)` and `amc.view(folder, topics)`.
 
-For questions about a past date, `python amc.py view /tmp/amc-demo --history` lists every fact,
-old ones too, with the notes it was valid. If a note's first line has a date (YYYY-MM-DD), the date is shown.
+For a question about a past date, ask for that date: `python amc.py view /tmp/amc-demo --as-of 2026-08-01`
+shows only the facts in force then. The script does the date logic, so the model does not have to.
+A note's date is the YYYY-MM-DD date in its first line, and promote saves it in each fact.
+For one fact, add `--key judge_model`. For an audit, `--history` lists every fact, old ones too, with
+when it was valid. `--version 3` shows the memory as it was after checkpoint 3.
+
+Upgrading a 1.1 folder? Run `python amc.py stamp /path/to/folder` once to save dates into the older facts.
 
 On Windows, copy the folder with `xcopy examples\sample\output %TEMP%\amc-demo\ /E /I` and use `%TEMP%\amc-demo`.
 
@@ -56,7 +61,7 @@ python amc_mcp.py --root /path/to/memory --host 0.0.0.0 --port 8765
 ```
 
 - The agent connects to `http://HOST:8765/mcp` and sends `Authorization: Bearer <agent token>` or `X-API-Key: <agent token>`.
-- Tools: `list_folders`, `status`, `view` (with `topics`, `include_all`, `history`), `add_note`, `write_delta`, `verify`, `init`.
+- Tools: `list_folders`, `status`, `view` (with `topics`, `as_of`, `keys`, `version`, `include_all`, `history`), `add_note`, `write_delta`, `verify`, `init`.
 - Each memory folder is a subfolder of the root. Paths cannot leave the root.
 - Local only? Leave out `--host`. It listens on 127.0.0.1. Behind a proxy, add `--allowed-host your.host.name`.
 - Local client over stdio: `python amc_mcp.py --root /path/to/memory --transport stdio`.
@@ -79,8 +84,8 @@ Keep the reviewer token out of agent prompts, tools and logs.
 
 | Path | What it is |
 |---|---|
-| `SPEC.md` | The AMC spec, v1.1 draft |
-| `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`. Standard library only. |
+| `SPEC.md` | The AMC spec, v1.2 draft |
+| `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`, `stamp`. Standard library only. |
 | `amc_mcp.py` | MCP server (Streamable HTTP and stdio) with a review page for people. Needs `requirements-mcp.txt`. |
 | `examples/sample/` | A tiny memory folder with a delta waiting |
 | `examples/icm/` | Example integration: AMC in an ICM workspace |
@@ -106,7 +111,8 @@ Prior art and what AMC adds are listed in section 12 of the spec.
 
 ## Status
 
-v1.1 is released, with the topic ledger and deltas. The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
+v1.1 is released, with the topic ledger and deltas. v1.2 (draft, on main) adds dates in facts, the as-of view,
+key lookup, a compact archive with a snapshot every 25 versions, and rebuild of any version. The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
 
 The white paper is a preprint on Zenodo: [Agent Memory Checkpoints: Verified, Risk-Gated Memory for File-Based AI Agents](https://doi.org/10.5281/zenodo.25437239).
 

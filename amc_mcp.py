@@ -42,7 +42,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("The MCP server needs the MCP Python SDK 2.x: pip install -r requirements-mcp.txt")
 
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 MAX_NOTE_CHARS = 64_000
 MAX_OPS = 500
@@ -52,7 +52,8 @@ Read the rule: call view (one topic or a few) before you work. Do not guess fact
 After work, call add_note with what you decided or learned. One note per piece of work.
 When status says a checkpoint is due, write a delta with write_delta. It is verified at once.
 Fix any errors and write it again. You cannot promote. A person reviews and promotes.
-For questions about a past date, call view with history=true."""
+For questions about a past date, call view with as_of="YYYY-MM-DD": it returns only the
+facts in force on that date. For one fact, pass keys. history=true is for audits."""
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
@@ -132,8 +133,10 @@ def tool_status(store, folder):
     return text.replace("Run verify, then promote.", "Call verify. A person must promote.")
 
 
-def tool_view(store, folder, topics=None, include_all=False, history=False):
-    return amc.view(store.folder(folder), topics or None, include_all=include_all, history=history)
+def tool_view(store, folder, topics=None, include_all=False, history=False, as_of=None, keys=None,
+              version=None):
+    return amc.view(store.folder(folder), topics or None, include_all=include_all, history=history,
+                    as_of=as_of or None, keys=keys or None, version=version)
 
 
 def tool_add_note(store, folder, short_name, text):
@@ -218,11 +221,14 @@ def build_server(store, review_on=True):
 
     @server.tool(annotations=READ_ONLY)
     def view(folder: str = ".", topics: list[str] | None = None, include_all: bool = False,
-             history: bool = False) -> str:
+             history: bool = False, as_of: str | None = None, keys: list[str] | None = None,
+             version: int | None = None) -> str:
         """Read approved facts as markdown. Pass topics to load only what you need.
+        as_of="YYYY-MM-DD" returns only the facts in force on that date: use it for any
+        question about a past date. keys returns only those facts (a key lookup).
         include_all adds superseded and dropped facts. history shows every fact with the
-        notes (and dates) it was valid. Use history for questions about a past date."""
-        return run(tool_view, folder, topics, include_all, history)
+        notes and dates it was valid (for audits). version shows the memory after checkpoint N."""
+        return run(tool_view, folder, topics, include_all, history, as_of, keys, version)
 
     @server.tool(annotations=WRITES)
     def add_note(folder: str, short_name: str, text: str) -> str:
