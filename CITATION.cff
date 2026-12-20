@@ -19,6 +19,9 @@ identifiers:
     value: "10.5281/zenodo.25389433"
     description: "Zenodo archive, all versions"
   - type: doi
+    value: "10.5281/zenodo.25458993"
+    description: "Zenodo archive of v1.2.0"
+  - type: doi
     value: "10.5281/zenodo.25458351"
     description: "White paper, v1.1.0"
 date-released: "2026-12-20"
