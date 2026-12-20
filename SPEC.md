@@ -4,11 +4,11 @@
 
 | | |
 |---|---|
-| Version | 1.2 draft |
+| Version | 1.2 |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
 | Date | 2026-12-20 |
 | License | This document: CC BY 4.0. Code: Apache 2.0. |
-| DOI | v1.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434) |
+| DOI | All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433) |
 | Reference implementation | `amc.py` in this repo |
 | Example integration | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
@@ -435,6 +435,6 @@ archived delta (for example a 1.0 folder after `migrate`) cannot be rebuilt.
 ## 17. How to cite
 
 > Bruce Lanskiy. *AMC: Agent Memory Checkpoints. Incremental, verified memory checkpoints for AI agents.*
-> Specification, 2026. https://doi.org/10.5281/zenodo.25389434
+> Specification, 2026. https://doi.org/10.5281/zenodo.25389433
 
 Delta Lake is a trademark of the Linux Foundation. ICM is the work of Jake Van Clief.

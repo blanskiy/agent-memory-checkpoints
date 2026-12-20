@@ -84,7 +84,7 @@ Keep the reviewer token out of agent prompts, tools and logs.
 
 | Path | What it is |
 |---|---|
-| `SPEC.md` | The AMC spec, v1.2 draft |
+| `SPEC.md` | The AMC spec, v1.2 |
 | `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`, `stamp`. Standard library only. |
 | `amc_mcp.py` | MCP server (Streamable HTTP and stdio) with a review page for people. Needs `requirements-mcp.txt`. |
 | `examples/sample/` | A tiny memory folder with a delta waiting |
@@ -111,7 +111,7 @@ Prior art and what AMC adds are listed in section 12 of the spec.
 
 ## Status
 
-v1.1 is released, with the topic ledger and deltas. v1.2 (draft, on main) adds dates in facts, the as-of view,
+v1.2 is released. It adds dates in facts, the as-of view,
 key lookup, a compact archive with a snapshot every 25 versions, rebuild of any version, and roll-up modes (spec section 7.1). The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
 
 Roll-up cost: on the benchmark's 600-note timeline, 60 roll-ups cost $1.51 with Sonnet 5.5 one at a time. Sent through the Message Batches API they cost half and finished about 5x faster. With Haiku 5.5 in one batch they cost $0.06, about 25x less, and 58 of 60 passed verify on the single try (the other two go back for a retry). Batch is for many independent roll-ups, such as many folders overnight or a backfill. One folder's roll-ups still run in order.
