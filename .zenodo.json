@@ -1,7 +1,7 @@
 {
   "title": "AMC: Agent Memory Checkpoints. Incremental, verified memory checkpoints for AI agents",
   "upload_type": "software",
-  "description": "<p>AMC (Agent Memory Checkpoints) is a standalone, open protocol for agent memory. It keeps incremental, approved memory checkpoints. It works for any agent that keeps memory in files, on any storage, with any model. Facts live in a ledger split by topic, each with a stable id and a hash. The model proposes small deltas (add, update, drop, skip, redact) and never rewrites old facts. A script verifies each delta and writes a change report with a risk level. A human approves it. Old notes are archived, never deleted. It is compatible with Delta Lake as an optional table backend.</p><p>This record holds the AMC specification (SPEC.md, CC BY 4.0) and the reference tool amc.py (Apache 2.0). AMC was first built and tested inside an ICM workspace (Interpreted Context Methodology by Jake Van Clief), which is shown as one example integration.</p>",
+  "description": "<p>AMC (Agent Memory Checkpoints) is an open, file-based protocol for AI agent memory. It works for any agent that keeps memory in files, on any storage, with any model. The agent writes small notes. A roll-up step proposes only a delta: which facts to add, change or drop. A script, not the model, applies and verifies that delta against a key-value ledger and writes a change report. A written risk policy decides who approves: routine changes pass automatically and are logged, medium changes need one reviewer, and major changes need two people. Every fact carries the dates it was true, and replaced facts are kept with their source, so a script can show what was true on any past date. Roll-ups run live (one folder, in order) or in bulk through a batch interface. On the benchmark, Claude Haiku 5.5 with batch did 60 roll-ups about 25 times cheaper than Sonnet 5.5 one at a time, with every rule right.</p><p>This record holds the AMC specification (SPEC.md, CC BY 4.0), the reference tool amc.py and the MCP server amc_mcp.py (Apache 2.0). AMC was first built and tested inside an ICM workspace (Interpretable Context Methodology by Jake Van Clief), shown as one example integration. White paper: <a href=\"https://doi.org/10.5281/zenodo.25437239\">https://doi.org/10.5281/zenodo.25437239</a>. Benchmark: <a href=\"https://github.com/blanskiy/icm-databricks-benchmark\">https://github.com/blanskiy/icm-databricks-benchmark</a>. &copy; Solar 2 LLC.</p>",
   "creators": [
     {
       "name": "Lanskiy, Bruce"
@@ -23,6 +23,11 @@
       "identifier": "arXiv:2603.16021",
       "relation": "references",
       "scheme": "arxiv"
+    },
+    {
+      "identifier": "10.5281/zenodo.25437239",
+      "relation": "isDocumentedBy",
+      "scheme": "doi"
     }
   ]
 }
