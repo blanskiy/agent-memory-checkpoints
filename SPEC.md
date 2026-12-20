@@ -17,8 +17,9 @@ The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
 **New in 1.2.** Facts carry the dates they were valid, so a script answers "what was true on
 this date" (section 4.1) without reading old notes. The archive keeps a full ledger snapshot
 every N versions instead of a copy of each changed topic file at every version, and any version
-can be rebuilt (section 10). Note numbers may have more than four digits. Section 15 covers
-moving from 1.1.
+can be rebuilt (section 10). Note numbers may have more than four digits. Roll-ups can run
+live or in bulk through a batch interface, with a small model if wanted (section 7.1).
+Section 15 covers moving from 1.1.
 
 **New in 1.1.** The JSON ledger is now the source of truth, and `checkpoint.md` is generated
 from it. The ledger is split by topic, so an agent loads only what it needs. Every fact has a
@@ -214,6 +215,39 @@ an explicit, reviewable choice. The model never rewrites old facts, so it cannot
 
 **When.** A checkpoint is due when the new notes reach a file count or a token count.
 Defaults: 10 notes or about 8,000 tokens.
+
+### 7.1 Roll-up modes: live and bulk
+
+A roll-up is one checkpoint step: the model reads the topics and new notes and writes a delta.
+Verify and the gate do not care which model wrote the delta or how it was sent, so a roll-up
+can run in two modes.
+
+- **Live.** One folder, one roll-up at a time. Each roll-up starts from the checkpoint the last
+  one promoted, so the steps of one folder MUST run in order. Use a normal model call.
+- **Bulk.** Many roll-ups that do not depend on each other: many folders rolled up overnight,
+  a backfill of old notes, or a replay of history to check it. Send them together through a
+  batch interface, such as the Anthropic Message Batches API (half price) or Databricks
+  `ai_query` over a table of prompts. Each answer still goes through verify. A delta that fails
+  goes back to the live mode with its errors.
+
+A small, cheap model MAY write the deltas, because verify catches structure errors and the gate
+catches risky changes. Keep a retry: a small model fails verify more often.
+
+Measured on the 600-note stress timeline of the benchmark (60 roll-ups, list prices):
+
+| Run | Claude cost | Time | Passed verify |
+|---|---|---|---|
+| Sonnet 5.5, live, Anthropic API | $1.51 | 499 s | 60/60 first try |
+| Sonnet 5.5, Message Batches API | $0.76 | 93 s | 60/60 |
+| Haiku 5.5, live, Anthropic API | $0.11 | 586 s | 59/60 first try, 60/60 after one retry |
+| Haiku 5.5, Message Batches API | $0.06 | 123 s | 58/60, one try |
+| Sonnet 5.5, live, Databricks serving endpoint | $1.31 | 402 s | 60/60 first try |
+| Haiku 5.5, one `ai_query` statement on Databricks | about $0.12 | 116 s | 60/60, one try |
+
+Both live chains kept every rule right (61 of 61 checks against the timeline's decision notes).
+The bulk runs reused the prompts the Sonnet live chain produced, so they measure the gain for
+independent roll-ups, not for one live folder. Databricks gives no per-token discount for
+`ai_query`; the gain there is time. Details: icm-databricks-benchmark, Addendum E.
 
 ## 8. Verify
 
