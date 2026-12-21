@@ -13,9 +13,11 @@ a local folder, a Git repo, S3, ADLS or a Unity Catalog volume. A lakehouse tabl
 
 - The agent writes small numbered notes: `0012-fix-joins.md`.
 - Facts live in a ledger: one JSONL file per topic, each fact with a stable id, a key, a value and a hash.
-- Now and then the model turns the new notes into a short delta: add, update, drop or skip. It never rewrites old facts.
-- A script checks the delta and writes a change report with a risk level. A human approves it.
-- `checkpoint.md` is generated from the ledger. The agent loads only the topics it needs.
+- With each note the agent hands in a few fact lines: add, update, drop or skip. Each change carries a quote from the note. It never rewrites old facts.
+- One gate checks every line by script: the quote is in the note, the numbers are in the note, the value is short. It answers at once: applied, held for a person, or refused with reasons.
+- Approval has three layers. Small changes apply alone. A change to a fact that has stood 30 days needs one person. A drop, a redact or a change in a topic you protect needs two. The agent is never blocked while a change waits.
+- Notes from people or other tools are rolled up by a model, now and then, through the same gate.
+- `checkpoint.md` is generated from the ledger. The agent reads it, plus any note that still waits.
 - No fact is ever removed. Old values stay as superseded, with a reason. Old notes move to `_archive/`.
 - Personal data or a leaked secret can be redacted. The fact and its history stay. The text is removed from the live folder and its archive.
   Copies in Git history, table history or backups are not touched, so redact is not erasure on its own (spec 6.1).
@@ -32,7 +34,18 @@ python amc.py promote /tmp/amc-demo --by YourName
 python amc.py view    /tmp/amc-demo --topic budget
 ```
 
-From Python: `import amc`, then `amc.verify(folder)`, `amc.promote(folder, by)` and `amc.view(folder, topics)`.
+That is the roll-up path: a delta was waiting, you checked it and approved it. Now write one fact the way an agent does, at write time:
+
+```
+echo "# Storage, 2026-12-21" > /tmp/amc-demo/0006-storage.md
+echo "Decision: the storage cap is 40 USD a month." >> /tmp/amc-demo/0006-storage.md
+echo '{"op":"add","topic":"budget","key":"storage_cap","value":"The storage cap is 40 USD a month.","source":["0006-storage.md"],"quote":"the storage cap is 40 USD a month"}' > /tmp/line.jsonl
+python amc.py write /tmp/amc-demo --by agent-7 --delta /tmp/line.jsonl
+```
+
+The gate answers APPLIED, HELD or REFUSED. This one is applied at once: a new fact with a true quote. Put 900 in the value and it is REFUSED: 900 is not in the note. A change to a fact that has stood 30 days is HELD for a person, who runs `python amc.py approve /tmp/amc-demo --by YourName` (or `reject --reason ...`). Mark the topics that matter most with `python amc.py protect /tmp/amc-demo --topic budget`.
+
+From Python: `import amc`, then `amc.write(folder, ops, by)`, `amc.approve(folder, by)`, `amc.view(folder)`.
 
 For a question about a past date, ask for that date: `python amc.py view /tmp/amc-demo --as-of 2026-08-01`
 shows only the facts in force then. The script does the date logic, so the model does not have to.
@@ -84,8 +97,8 @@ Keep the reviewer token out of agent prompts, tools and logs.
 
 | Path | What it is |
 |---|---|
-| `SPEC.md` | The AMC spec, v1.2 |
-| `amc.py` | Reference tool: `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`, `stamp`. Standard library only. |
+| `SPEC.md` | The AMC spec, v2.0 |
+| `amc.py` | Reference tool: `write`, `approve`, `reject`, `protect`, `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`, `stamp`. Standard library only. |
 | `amc_mcp.py` | MCP server (Streamable HTTP and stdio) with a review page for people. Needs `requirements-mcp.txt`. |
 | `examples/sample/` | A tiny memory folder with a delta waiting |
 | `examples/icm/` | Example integration: AMC in an ICM workspace |
@@ -107,11 +120,11 @@ It is not an execution checkpoint like the saved run state in LangGraph.
 
 AMC is not affiliated with Delta Lake. Delta Lake is a trademark of the Linux Foundation.
 
-Prior art and what AMC adds are listed in section 12 of the spec.
+Prior art and what AMC adds are listed in section 13 of the spec.
 
 ## Status
 
-v1.2 is released. It adds dates in facts, the as-of view,
+v2.0 is a draft on this branch: one gate for every change (`write`), a quote with each change, and three layers of approval. v1.2 is released. It adds dates in facts, the as-of view,
 key lookup, a compact archive with a snapshot every 25 versions, rebuild of any version, and roll-up modes (spec section 7.1). The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
 
 Roll-up cost: on the benchmark's 600-note timeline, 60 roll-ups cost $1.51 with Sonnet 5.5 one at a time. Sent through the Message Batches API they cost half and finished about 5x faster. With Haiku 5.5 in one batch they cost $0.06, about 25x less, and 58 of 60 passed verify on the single try (the other two go back for a retry). Batch is for many independent roll-ups, such as many folders overnight or a backfill. One folder's roll-ups still run in order.
