@@ -97,6 +97,9 @@ An agent that cannot choose topics MAY read `checkpoint.md` instead. Either way 
 flat as the folder grows, and with topics it shrinks to the slice the task needs. This works
 like partition pruning in a data lake.
 
+The view ends with its version line: checkpoint number, notes covered and approver. Its first
+lines are the same at every checkpoint, so a prompt cache can reuse the part that did not change.
+
 ### 4.1 Past dates and single facts
 
 For a question about a past date, the agent SHOULD ask for the facts in force on that date
