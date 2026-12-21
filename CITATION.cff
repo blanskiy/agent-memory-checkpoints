@@ -27,8 +27,8 @@ identifiers:
     value: "10.5281/zenodo.25458993"
     description: "Zenodo archive of v1.2.0"
   - type: doi
-    value: "10.5281/zenodo.25458351"
-    description: "White paper, v1.1.0"
+    value: "10.5281/zenodo.25496241"
+    description: "White paper, v2.0.0"
 date-released: "2026-12-21"
 license: [Apache-2.0, CC-BY-4.0]
 repository-code: "https://github.com/blanskiy/agent-memory-checkpoints"
