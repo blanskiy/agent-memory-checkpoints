@@ -190,6 +190,35 @@ class McpTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             amc_mcp.build_app(self.store, "same", "same")
 
+    def test_reviewer_approves_a_held_change_on_the_page(self):
+        with TestClient(self.app) as c:
+            self.call(c, "init", folder="fresh")
+            self.call(c, "add_note", folder="fresh", short_name="cap",
+                      text="# Cap 2026-01-05\nDecision: the compute cap is 150 USD.")
+            self.call(c, "write", folder="fresh", ops=[
+                {"op": "topic", "topic": "budget", "description": "Spend limits"},
+                {"op": "add", "topic": "budget", "key": "compute_cap", "value": "The compute cap is 150 USD.",
+                 "source": ["0001-cap.md"], "quote": "the compute cap is 150 USD"}])
+            self.call(c, "add_note", folder="fresh", short_name="cap",
+                      text="# Cap 2026-06-05\nDecision: the compute cap is now 900 USD.")
+            err, text = self.call(c, "write", folder="fresh", ops=[
+                {"op": "update", "topic": "budget", "key": "compute_cap", "value": "The compute cap is 900 USD.",
+                 "source": ["0002-cap.md"], "quote": "the compute cap is now 900 USD", "reason": "new decision"}])
+            self.assertIn("HELD", text)
+            r = c.get("/review?folder=fresh", headers=basic("Ann", REVIEWER))
+            self.assertIn("Held: 0002-cap", r.text)
+            self.assertIn("Approvals: 0 of 1", r.text)
+            digest = r.text.split("name='held_hash' value='")[1].split("'")[0]
+            body = {"folder": "fresh", "note": "0002-cap", "by": "Ann", "action": "approve"}
+            r = c.post("/review/held", headers=basic("Ann", REVIEWER), json=dict(body, held_hash="0" * 64))
+            self.assertEqual(r.status_code, 409)
+            r = c.post("/review/held", headers={"Authorization": f"Bearer {AGENT}"}, json=dict(body, held_hash=digest))
+            self.assertEqual(r.status_code, 401)
+            r = c.post("/review/held", headers=basic("Ann", REVIEWER), json=dict(body, held_hash=digest))
+            self.assertEqual(r.json()["status"], "applied", r.text)
+            err, text = self.call(c, "view", folder="fresh")
+            self.assertIn("900 USD", text)
+
     def test_no_reviewer_token_means_no_review_page(self):
         app = amc_mcp.build_app(self.store, AGENT, "", host="testserver", allowed_hosts=["testserver"])
         with TestClient(app) as c:

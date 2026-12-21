@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import hmac
 import html
+import json
 import os
 import re
 import sys
@@ -101,6 +102,11 @@ def draft_hash(path):
     if not delta.exists():
         return ""
     return hashlib.sha256(delta.read_bytes()).hexdigest()
+
+
+def held_state(h):
+    side = h["path"].with_name(h["name"] + ".approvals.json")
+    return json.loads(amc.read_text(side)) if side.exists() else {"needed": 1, "by": []}
 
 
 def next_note_number(path):
@@ -360,11 +366,30 @@ def add_review_routes(server, store, reviewer_token):
             with store.lock:
                 digest = draft_hash(path)
                 result = amc.verify(path) if digest else (False, [], "")
-                return tool_status(store, name), digest, result
+                waiting = [(h["name"], hashlib.sha256(h["path"].read_bytes()).hexdigest(),
+                            amc.read_text(h["path"].with_suffix(".md")) if h["path"].with_suffix(".md").exists()
+                            else "", held_state(h)) for h in amc.held(path)]
+                return tool_status(store, name), digest, result, waiting
 
-        status_text, digest, (ok, errors, report) = await anyio.to_thread.run_sync(look)
+        status_text, digest, (ok, errors, report), waiting = await anyio.to_thread.run_sync(look)
+        held_html = ""
+        for hname, hhash, hreport, state in waiting:
+            hidden = (f"<input type='hidden' name='folder' value='{html.escape(name, quote=True)}'>"
+                      f"<input type='hidden' name='note' value='{html.escape(hname, quote=True)}'>"
+                      f"<input type='hidden' name='held_hash' value='{hhash}'>")
+            who = f"<label>Your name <input name='by' required value='{html.escape(user, quote=True)}'></label>"
+            held_html += (
+                f"<h2>Held: {html.escape(hname)}</h2>"
+                f"<p>Approvals: {len(state['by'])} of {state['needed']}"
+                f"{' (' + html.escape(', '.join(state['by'])) + ')' if state['by'] else ''}</p>"
+                f"<pre>{html.escape(hreport)}</pre>"
+                f"<form method='post' action='/review/held'>{hidden}<input type='hidden' name='action' "
+                f"value='approve'>{who} <button type='submit'>Approve</button></form>"
+                f"<form method='post' action='/review/held'>{hidden}<input type='hidden' name='action' "
+                f"value='reject'>{who} <label>Reason <input name='reason' required></label> "
+                f"<button type='submit'>Reject</button></form>")
         if not digest:
-            body = "<p>No draft is waiting. Nothing to review.</p>"
+            body = held_html or "<p>No draft is waiting. Nothing to review.</p>"
         else:
             shown = report or "\n".join(f"- {e}" for e in errors)
             if ok:
@@ -378,8 +403,51 @@ def add_review_routes(server, store, reviewer_token):
             else:
                 body = (f"<h2 class='bad'>Verify failed</h2><pre>{html.escape(shown)}</pre>"
                         f"<p>The agent must fix the delta. Nothing to approve.</p>")
+            body += held_html
         page = PAGE.format(name=html.escape(name), status=html.escape(status_text), body=body)
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+    @server.custom_route("/review/held", methods=["POST"])
+    async def review_held(request: Request) -> Response:
+        """Approve or reject one held change, bound to the lines the reviewer saw."""
+        user = reviewer_from(request, reviewer_token)
+        if user is None:
+            return ask_login()
+        if not same_origin(request):
+            return PlainTextResponse("Cross-site post refused.", status_code=403)
+        if request.headers.get("content-type", "").startswith("application/json"):
+            data, wants_json = await request.json(), True
+        else:
+            data, wants_json = dict(await request.form()), False
+        name = str(data.get("folder", "."))
+        by, action = str(data.get("by", "")).strip(), str(data.get("action", ""))
+        note, expected = str(data.get("note", "")), str(data.get("held_hash", ""))
+        reason = str(data.get("reason", "")).strip()
+        try:
+            path = store.folder(name)
+        except ValueError as e:
+            return PlainTextResponse(str(e), status_code=400)
+        if not by or action not in ("approve", "reject") or (action == "reject" and not reason):
+            return PlainTextResponse("Give by, action (approve or reject) and, to reject, a reason.",
+                                     status_code=400)
+
+        def decide():
+            with store.lock:
+                match = [h for h in amc.held(path) if h["name"] == note]
+                if not match or not hmac.compare_digest(
+                        hashlib.sha256(match[0]["path"].read_bytes()).hexdigest(), expected):
+                    return {"status": "refused", "reasons": [], "message": "",
+                            "errors": ["That held change is gone or has changed. Open the review page again."]}, 409
+                res = amc.approve(path, by, note) if action == "approve" else amc.reject(path, by, reason, note)
+                return res, (400 if res["status"] == "refused" else 200)
+
+        res, code = await anyio.to_thread.run_sync(decide)
+        if wants_json:
+            return JSONResponse(res, status_code=code)
+        text = res["status"].upper() + ". " + (res["message"] or "\n".join(res["errors"] + res["reasons"]))
+        page = PAGE.format(name=html.escape(name), status=html.escape(text),
+                           body=f"<p><a href='/review?folder={html.escape(name, quote=True)}'>Back</a></p>")
+        return HTMLResponse(page, status_code=code, headers={"Cache-Control": "no-store"})
 
     @server.custom_route("/review/promote", methods=["POST"])
     async def review_promote(request: Request) -> Response:

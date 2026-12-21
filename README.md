@@ -74,14 +74,14 @@ python amc_mcp.py --root /path/to/memory --host 0.0.0.0 --port 8765
 ```
 
 - The agent connects to `http://HOST:8765/mcp` and sends `Authorization: Bearer <agent token>` or `X-API-Key: <agent token>`.
-- Tools: `list_folders`, `status`, `view` (with `topics`, `as_of`, `keys`, `version`, `include_all`, `history`), `add_note`, `write_delta`, `verify`, `init`.
+- Tools: `list_folders`, `status`, `view` (with `topics`, `as_of`, `keys`, `version`, `include_all`, `history`), `add_note`, `write`, `write_delta`, `verify`, `init`. `write` is the gate in one call: applied, held or refused. The agent cannot approve.
 - Each memory folder is a subfolder of the root. Paths cannot leave the root.
 - Local only? Leave out `--host`. It listens on 127.0.0.1. Behind a proxy, add `--allowed-host your.host.name`.
 - Local client over stdio: `python amc_mcp.py --root /path/to/memory --transport stdio`.
 
 **The agent cannot approve its own memory.** There is no promote tool. A person promotes in one of two ways:
 
-1. The review page at `http://HOST:8765/review?folder=NAME`. Log in with any user name and the reviewer token.
+1. The review page at `http://HOST:8765/review?folder=NAME`. Log in with any user name and the reviewer token. It lists each held change with its report and the approvals it has, and has Approve and Reject buttons.
    It shows the change report and an "Approve and promote" button.
 2. The command line: `python amc.py promote /path/to/memory/NAME --by YourName`.
 

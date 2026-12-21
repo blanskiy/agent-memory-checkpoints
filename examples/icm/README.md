@@ -11,9 +11,9 @@ ICM is one integration. AMC itself works with any file-based agent.
 2. Copy `_checkpoint/` into each project (or into your project template).
 3. In each stage `CONTEXT.md`, under Inputs, add the read rule:
 
-   > Read `output/ledger/_manifest.json`. Load only the topics this stage needs
-   > (`python _tools/amc.py view output --topic <name>`). Then read only the numbered
-   > notes after `covers_through`. Never load `output/_archive/`.
+   > Read the facts this stage needs (`python _tools/amc.py view output`, or
+   > `--topic <name>` for a slice). Then read the numbered notes still in `output/`.
+   > Never load `output/_archive/` or `output/_held/`.
 
 4. In the project `AGENTS.md` routing table, add one row:
 
