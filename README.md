@@ -124,7 +124,7 @@ Prior art and what AMC adds are listed in section 13 of the spec.
 
 ## Status
 
-v2.0 is on main as a draft spec: one gate for every change (`write`), a quote with each change, and three layers of approval. v1.2 is released. It adds dates in facts, the as-of view,
+v2.0 is released. It adds one gate for every change (`write`), a quote with each change that a script checks against the note, and three layers of approval: automatic, one person, two people. On the benchmark's 600-note timeline it kept every rule right (61 of 61) with the gate answering in about 50 ms, and 97% of the notes needed no person. v1.2 added dates in facts, the as-of view,
 key lookup, a compact archive with a snapshot every 25 versions, rebuild of any version, and roll-up modes (spec section 7.1). The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
 
 Roll-up cost: on the benchmark's 600-note timeline, 60 roll-ups cost $1.51 with Sonnet 5.5 one at a time. Sent through the Message Batches API they cost half and finished about 5x faster. With Haiku 5.5 in one batch they cost $0.06, about 25x less, and 58 of 60 passed verify on the single try (the other two go back for a retry). Batch is for many independent roll-ups, such as many folders overnight or a backfill. One folder's roll-ups still run in order.

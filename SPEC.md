@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Version | 2.0 (draft) |
+| Version | 2.0 |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
 | Date | 2026-12-21 |
 | License | This document: CC BY 4.0. Code: Apache 2.0. |
@@ -165,9 +165,10 @@ A topic MUST have at most one active fact per key. So "what is true now" is neve
 ### 5.2 The manifest
 
 ```json
-{"amc": "1.2", "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
- "snapshot_every": 25, "approved_by": "Bruce", "approved_on": "2026-12-18", "ledger_hash": "…",
- "topics": {"budget": {"description": "Spend limits", "facts": 1, "active": 1, "hash": "…"}}}
+{"amc": "2.0", "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
+ "snapshot_every": 25, "review_after_days": 30, "max_value_chars": 300, "approved_by": "Bruce", "approved_on": "2026-12-18", "ledger_hash": "…",
+ "topics": {"budget": {"description": "Spend limits", "facts": 1, "active": 1, "hash": "…",
+                       "protected": true}}}
 ```
 
 The topic hash covers the hashes of all its facts. The ledger hash covers all topic hashes.
