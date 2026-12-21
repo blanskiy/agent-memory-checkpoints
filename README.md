@@ -144,7 +144,7 @@ AMC is open to read, use and discuss. Issues and feedback are welcome. Code and 
 
 ## Cite
 
-Code and spec, v1.2.0: [10.5281/zenodo.25458993](https://doi.org/10.5281/zenodo.25458993). v1.0.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433).
+Code and spec, v2.0.0: [10.5281/zenodo.25493913](https://doi.org/10.5281/zenodo.25493913). v1.2.0: [10.5281/zenodo.25458993](https://doi.org/10.5281/zenodo.25458993). v1.0.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433).
 
 White paper: Lanskiy, B. (2026). *Agent Memory Checkpoints: Verified, Risk-Gated Memory for File-Based AI Agents.* Zenodo. [10.5281/zenodo.25437239](https://doi.org/10.5281/zenodo.25437239)
 
