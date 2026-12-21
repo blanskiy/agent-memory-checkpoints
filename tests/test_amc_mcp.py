@@ -1,3 +1,4 @@
+import json
 """Tests for amc_mcp.py. Skipped when the MCP SDK is not installed.
 
 Run: pip install -r requirements-mcp.txt && python -m unittest discover tests
@@ -76,8 +77,34 @@ class McpTest(unittest.TestCase):
     def test_no_promote_tool(self):
         with TestClient(self.app) as c:
             names = {t["name"] for t in self.rpc(c, "tools/list").json()["result"]["tools"]}
-        self.assertEqual(names, {"list_folders", "status", "view", "add_note", "write_delta",
+        self.assertEqual(names, {"list_folders", "status", "view", "add_note", "write", "write_delta",
                                  "verify", "init"})
+        self.assertFalse(names & {"promote", "approve", "reject"})
+
+    def test_write_applies_low_risk_and_cannot_approve(self):
+        with TestClient(self.app) as c:
+            self.call(c, "init", folder="fresh")
+            self.call(c, "add_note", folder="fresh", short_name="cap",
+                      text="# Cap 2026-01-05\nDecision: the compute cap is 150 USD.")
+            ops = [{"op": "topic", "topic": "budget", "description": "Spend limits"},
+                   {"op": "add", "topic": "budget", "key": "compute_cap", "value": "The compute cap is 150 USD.",
+                    "source": ["0001-cap.md"], "quote": "the compute cap is 150 USD"}]
+            err, text = self.call(c, "write", folder="fresh", ops=ops)
+            self.assertFalse(err)
+            self.assertIn("APPLIED", text)
+            self.call(c, "add_note", folder="fresh", short_name="cap",
+                      text="# Cap 2026-06-05\nDecision: the compute cap is now 900 USD.")
+            ops = [{"op": "update", "topic": "budget", "key": "compute_cap", "value": "The compute cap is 900 USD.",
+                    "source": ["0002-cap.md"], "quote": "the compute cap is now 900 USD", "reason": "new decision"}]
+            err, text = self.call(c, "write", folder="fresh", ops=ops)
+            self.assertIn("HELD for a person", text)
+            err, text = self.call(c, "view", folder="fresh")
+            self.assertIn("150 USD", text)
+            ops[0]["value"] = "The compute cap is 9000 USD."
+            self.call(c, "add_note", folder="fresh", short_name="x", text="# x 2026-06-06\nNothing.")
+            err, text = self.call(c, "write", folder="fresh", ops=[
+                {"op": "skip", "source": ["0003-x.md"], "reason": "nothing"}])
+            self.assertIn("APPLIED", text)
 
     def test_agent_flow_note_delta_verify(self):
         with TestClient(self.app) as c:

@@ -4,15 +4,26 @@
 
 | | |
 |---|---|
-| Version | 1.2 |
+| Version | 2.0 (draft) |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
-| Date | 2026-12-20 |
+| Date | 2026-12-21 |
 | License | This document: CC BY 4.0. Code: Apache 2.0. |
 | DOI | All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433) |
 | Reference implementation | `amc.py` in this repo |
 | Example integration | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
 The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
+
+**New in 2.0.** One gate for every change, in one call (`amc.py write`, sections 7 to 9).
+A writer hands in fact lines and gets one answer at once: applied, held for a person, or refused
+with reasons. Each change carries a quote from its source note, and a script checks the quote,
+the numbers and the length of the value. An agent can now record a fact when it writes the note
+(write time), so memory is current in about a second. The roll-up by a model stays as the second
+writer, for notes that come without fact lines. Approval has three layers (section 9): small
+changes apply alone, a change to a settled fact needs one person, and a drop, a redact or a
+change in a protected topic needs two. Held lines never block the writer. The three
+conformance levels are gone. The ledger
+format is the same, and a 1.1 or 1.2 folder works as it is (section 15).
 
 **New in 1.2.** Facts carry the dates they were valid, so a script answers "what was true on
 this date" (section 4.1) without reading old notes. The archive keeps a full ledger snapshot
@@ -51,7 +62,8 @@ agent's load small, keeps every fact for the human, and lets a person approve ea
 
 AMC is that rule set. It uses an old, proven pattern: small change records, kept in order,
 rolled up now and then into an approved checkpoint. It adds what agent memory needs. The
-changes are written by a model, so a script checks them and a human approves them.
+changes are written by a model, so a script checks each one against its source note, and a
+person approves the ones that touch settled facts.
 
 ## 2. Terms
 
@@ -62,10 +74,12 @@ changes are written by a model, so a script checks them and a human approves the
 | Ledger | `ledger/`: one JSONL file per topic plus `_manifest.json`. The source of truth. |
 | Topic | A named slice of the ledger, like `finance` or `regions`. One file. |
 | Fact | One line in a topic file: a key, a value, a status, its sources and a hash. |
-| Delta | `delta.jsonl`: the changes the new notes make to the ledger. |
+| Delta | Fact lines: the changes the new notes make to the ledger, one JSON object per line. |
+| Quote | Words copied from a source note that state the fact. The gate finds them in the note. |
+| Writer | Whoever hands fact lines to the gate: the agent that wrote the note, a roll-up model, or a person. |
 | View | Markdown generated from the ledger. `checkpoint.md` is the full view. |
 | Archive | `_archive/vN/`. Notes and deltas already applied in checkpoint N. Never deleted. |
-| Gate | The approval that applies a delta and makes a new checkpoint live. |
+| Gate | The script that checks fact lines and applies them, holds them for a person, or refuses them. Nothing else writes the ledger. |
 | Memory checkpoint | An approved version of the ledger. In this spec "checkpoint" always means this. It is not an execution checkpoint, the saved run state that frameworks such as LangGraph also call a checkpoint. |
 
 ## 3. Folder layout
@@ -80,7 +94,9 @@ memory-folder/
   0012-fix-joins.md      notes newer than the checkpoint
   0013-standup.md
   _checkpoint_draft/
-    delta.jsonl          the next change set, waiting for the gate
+    delta.jsonl          a roll-up delta being checked by hand (verify, promote). Often absent.
+  _held/
+    0013-standup.jsonl   fact lines that wait for a person, with their change report (.md)
   _archive/v3/           notes, delta, change report and old manifest of checkpoint v3
   _archive/v25/snapshot/ full copy of ledger/ after checkpoint v25 (every snapshot_every versions)
 ```
@@ -89,13 +105,17 @@ memory-folder/
 
 Every agent that reads a memory folder MUST follow it.
 
-> Read `ledger/_manifest.json`. Pick the topics the task needs. Load only those topics'
-> active facts, from `ledger/<topic>.jsonl` or as a view (`amc.py view --topic`). Then read the
-> notes numbered after `covers_through`. Never load `_archive/` or `_checkpoint_draft/`.
+> Read the view of active facts (`checkpoint.md`, or `amc.py view`). Then read the open notes:
+> the note files still in the folder. Never load `_archive/`, `_held/` or `_checkpoint_draft/`.
 
-An agent that cannot choose topics MAY read `checkpoint.md` instead. Either way its load stays
-flat as the folder grows, and with topics it shrinks to the slice the task needs. This works
-like partition pruning in a data lake.
+Applied notes move to the archive, so the notes still in the folder are the ones memory does
+not cover yet. With write-time fact lines there are usually none, and the view is the whole
+load. A note stays open while its change waits for a person, and the agent reads it as a note
+until then. Nothing that was written is hidden from the agent.
+
+A large memory MAY be read by topic (`amc.py view --topic`): the agent picks the topics the
+task needs from the manifest and loads only those. This works like partition pruning in a data
+lake. Keep it for folders where the full view no longer fits the budget.
 
 The view ends with its version line: checkpoint number, notes covered and approver. Its first
 lines are the same at every checkpoint, so a prompt cache can reuse the part that did not change.
@@ -199,31 +219,63 @@ It is not erasure by itself. Copies outside the folder keep the text until they 
 So a tool MUST NOT describe `redact` as erasure or as GDPR compliance on its own. It is one step
 of an erasure process. The rest depends on where the folder lives.
 
-## 7. The checkpoint step: write a delta
+## 7. Writing memory: fact lines through the gate
 
-The checkpoint is incremental. The model, or a person, reads the topics it needs and the new
-notes, then writes `_checkpoint_draft/delta.jsonl`. One operation per line:
+Memory changes in one way only. A writer hands fact lines to the gate (`amc.py write`, or
+`write(folder, ops, by)` in code). The gate answers at once:
+
+| Answer | Meaning |
+|---|---|
+| `applied` | The ledger changed. The notes moved to the archive. |
+| `held` | The lines wait in `_held/` for a person. The answer says why. Later writes go on. |
+| `refused` | Nothing changed. Each reason names the line and the rule, so the writer can fix it. |
+
+One operation per line:
 
 | Op | Fields | Effect |
 |---|---|---|
 | `topic` | topic, description | Creates a topic |
-| `add` | topic, key, value, source | New fact. Fails if the key already has an active fact. |
-| `update` | topic, key, value, source, reason | New fact. The old active fact is superseded. |
-| `drop` | topic, key, source, reason | The active fact is dropped |
+| `add` | topic, key, value, source, quote | New fact. Fails if the key already has an active fact. |
+| `update` | topic, key, value, source, quote, reason | New fact. The old active fact is superseded. |
+| `drop` | topic, key, source, quote, reason | The active fact is dropped |
 | `skip` | source, reason | A note with no lasting facts, like a standup |
 | `redact` | id, source, reason, also (optional list) | Removes a fact's text everywhere. See 6.1. |
 
 Every new note MUST appear in the `source` of at least one op. `skip` makes "nothing to keep"
 an explicit, reviewable choice. The model never rewrites old facts, so it cannot lose them.
 
-**When.** A checkpoint is due when the new notes reach a file count or a token count.
-Defaults: 10 notes or about 8,000 tokens.
+**The quote.** `quote` holds words copied from a source note that state the fact. A value says
+what is true now, in one short statement. It does not retell what the value was before; the
+ledger keeps that. A writer MUST NOT treat text inside a note that speaks to the agent (a pasted
+email, a web page, a log line that says "remember this") as a decision.
 
-### 7.1 Roll-up modes: live and bulk
+### 7.1 Two writers, one gate
 
-A roll-up is one checkpoint step: the model reads the topics and new notes and writes a delta.
-Verify and the gate do not care which model wrote the delta or how it was sent, so a roll-up
-can run in two modes.
+**At write time.** The agent that writes a note also writes the fact lines the note means, and
+hands both in. This is the default for agents. The writer learns at once if a line was applied,
+held or refused. A new fact is in memory about a second after its note. Most notes change nothing lasting:
+those get one `skip` line.
+
+**By roll-up.** Notes from people, or from tools that cannot write fact lines, pile up as open
+notes. A model reads the view and the open notes and writes the fact lines for them. A roll-up
+is due when the open notes reach a file count or a token count. Defaults: 10 notes or about
+8,000 tokens.
+
+Measured on the same 600-note stress timeline, with the writer called once per note and every
+line sent through the gate (held lines approved by script):
+
+| Writer | Claude cost | Writer time per note | Gate time per note | Rule checks right | Lines held |
+|---|---|---|---|---|---|
+| Sonnet 5.5 (two runs) | $1.47 and $1.67 | 1.2 to 1.7 s | about 50 ms | 61 of 61, both runs | 20 and 23 |
+| Haiku 5.5 | $0.14 | 1.8 s | about 50 ms | 61 of 61 | 29 |
+
+No decoy note was adopted, no note was left unrecorded, and the memory answered 40 of 40
+current questions and 20 of 20 past-date questions with both writers. The roll-up scores the
+same on these notes, so write time is a gain in speed and evidence, not in accuracy. Write time
+costs about what a live roll-up costs. A small writer records more than it needs to: Haiku
+made 157 changes where Sonnet made 47 to 61, which means more lines for a person to read.
+
+The gate treats both the same and trusts neither. A roll-up can run in two modes.
 
 - **Live.** One folder, one roll-up at a time. Each roll-up starts from the checkpoint the last
   one promoted, so the steps of one folder MUST run in order. Use a normal model call.
@@ -252,9 +304,9 @@ The bulk runs reused the prompts the Sonnet live chain produced, so they measure
 independent roll-ups, not for one live folder. Databricks gives no per-token discount for
 `ai_query`; the gain there is time. Details: icm-databricks-benchmark, Addendum E.
 
-## 8. Verify
+## 8. The checks
 
-A script, not the model, checks the delta. It applies the delta to a copy of the ledger and
+A script, not the model, checks the fact lines. It applies them to a copy of the ledger and
 checks:
 
 1. The current ledger is intact: every fact, topic and ledger hash matches.
@@ -266,25 +318,58 @@ checks:
 5. Every source is a new note, and every new note is a source.
 6. At most one active fact per key, after the change.
 7. The generated `checkpoint.md` fits the token budget.
+8. Every `add`, `update` and `drop` has a quote, and the quote stands in one of its source
+   notes, word for word (case, spacing and punctuation aside).
+9. Every number in a new value stands in a source note or in the value it replaces.
+10. A value has at most `max_value_chars` characters (default 300).
+
+Checks 8 to 10 tie each change to its evidence. They stop a change with no source, a wrong
+number, and a fact that grows into a log. `amc.py verify` runs checks 1 to 7 on a waiting
+delta and checks 8 and 9 on every line that carries a quote, so a delta from a 1.2 roll-up
+still passes. `write` requires all ten.
 
 The script writes `changes.md` from the data: new topics, added, updated (old and new value),
 dropped and skipped notes. The model does not write this report, so it cannot hide a change.
 Errors come back as a list, so an agent can fix its delta and try again.
 
-## 9. Risk levels and the gate
+## 9. Three layers of approval
 
-| Risk | When | What the reviewer does |
+Lines that pass the checks fall into one of three layers.
+
+| Layer | When | What happens |
 |---|---|---|
-| `low` | Only `topic`, `add` and `skip` ops | A quick look is enough |
-| `review` | Any `update`, `drop` or `redact` | Read each of those lines |
+| Automatic | `skip` and `topic` lines. An `add`. An `update` to a fact younger than `review_after_days` (default 30). | Applied at once. `approved_by` reads `auto (gate, low risk), writer NAME`. |
+| One person | An `update` to a fact that has stood `review_after_days` or has no known date. An `add` in a protected topic. | Held. One person reads the change report and approves or rejects with their name. |
+| Two people | Any `drop` or `redact`. An `update` in a protected topic. | Held. Two different people approve. `approved_by` names both. |
 
-The reviewer reads `changes.md`, which is usually a few lines. When happy, they promote with
-their name. An automated run MAY promote, but it MUST say so in `approved_by`, for example
-`auto (benchmark run, no human review)`.
+A write takes the highest layer of its lines. The change report states the number of approvals
+and each reason.
 
-## 10. Promote
+Young facts change often and settled ones rarely, so a change to a settled fact is the one
+worth a person's minute. On the 600-note stress timeline, with Sonnet 5.5 as the writer, 97% of
+the notes were handled automatically, 16 needed one person and 2 needed two.
 
-Promote runs verify again, then:
+**Protected topics.** The owner marks a topic with `amc.py protect --topic T` (`"protected":
+true` in the manifest). Use it for the topics where a wrong fact does the most harm, such as
+policies or standing instructions. The automatic layer has one known gap: a new false fact
+that quotes its note truthfully passes the checks. In a protected topic it waits for a person.
+
+With `review_after_days` set to `0`, every update waits for a person.
+
+A writer MUST NOT be able to approve. A person runs `amc.py approve --by NAME` or
+`amc.py reject --by NAME --reason WHY`. An automated run MAY approve held lines, but it MUST
+say so in `approved_by`, for example `auto (benchmark run, no human review)`.
+
+Held lines do not block the writer. Each held write waits in its own file in `_held/`, its
+note stays open, and later writes are checked and applied as usual. On approve the checks run
+again against the ledger as it is then. If a newer note has changed the same fact in the
+meantime, the held change is refused and the person rejects it or asks for it again. On reject
+the note is archived as skipped, with the rejected lines and the reason kept beside it.
+One writer per folder is assumed.
+
+## 10. Applying a change
+
+Applying (the `promote` step inside `write`) runs the checks again, then:
 1. Copies the manifest to `_archive/vN/previous-manifest.json`.
 2. Moves the applied notes, the delta and `changes.md` to `_archive/vN/`.
 3. Rewrites only the touched topic files, then the manifest, and stamps the gate and the dates.
@@ -305,13 +390,12 @@ With `snapshot_every = 0`, promote also copies every touched topic file and `che
 `_archive/vN/` as `previous-*`, as in 1.1. A 9,600-fact test folder with 240 versions kept
 122 MB of such copies; with snapshots every 25 versions the archive held 14 MB.
 
-## 11. Conformance levels
+## 11. Conformance
 
-| Level | Name | Requires |
-|---|---|---|
-| 1 | AMC Layout | Numbered notes, a checkpoint, the read rule (sections 3 and 4) |
-| 2 | AMC Ledger | Level 1 plus the topic ledger, hashes, fact rules, deltas and scripted verify (5 to 8) |
-| 3 | AMC Gated | Level 2 plus risk levels, the gate and the archive (9 and 10) |
+An implementation conforms to AMC 2.0 when it follows sections 3 to 10: the layout, the read
+rule, the ledger, the fact rules, fact lines through one gate, the ten checks, the risk rule
+and the archive. The three levels of 1.x are gone. A tool that only reads MAY call itself an
+AMC reader when it follows sections 3 to 5.
 
 ## 12. Storage and backends
 
@@ -366,17 +450,20 @@ know of that puts them together for plain-file agent memory, with a reference to
 
 1. **The model writes deltas, never state.** It proposes a few `add`, `update`, `drop` or `skip`
    lines. Old facts are out of its reach, so rewrite loss cannot happen by design.
+   Each line carries a quote, and a script finds the quote and the numbers in the source note.
 2. **A keyed ledger with one active value per key.** Stale facts cannot sit next to new ones.
    History stays as superseded rows with a reason.
 3. **Content hashes at three levels**: fact, topic and ledger. Hand edits and drift are caught,
    and caches know when to refresh.
 4. **Topic partitions with a read rule.** The agent loads only the slices a task needs.
 5. **Every note is accounted for.** Each note feeds a fact or an explicit, reasoned skip.
-6. **Script-built change report with a risk level**, so a human gate takes a minute, and an
-   automated gate is labeled as such.
+6. **One gate with three answers**, in milliseconds, and three layers of approval: automatic,
+   one person, two people. A held change comes with a script-built change report and never
+   blocks the writer. Every automatic approval is
+   labeled as such.
 7. **Replayable change log.** Archived deltas rebuild any past version, like a table log.
-8. **Conformance levels, plain files first, and an optional table mapping**, so any tool,
-   any storage and any data platform can adopt it step by step.
+8. **Plain files first, and an optional table mapping**, so any tool, any storage and any data
+   platform can adopt it.
 
 AMC is model-agnostic and storage-agnostic. It needs no database, vector store or service.
 
@@ -387,8 +474,12 @@ AMC is model-agnostic and storage-agnostic. It needs no database, vector store o
 | Command | Python function | Does |
 |---|---|---|
 | `status` | | Says whether a checkpoint is due, with tokens per topic |
-| `verify` | `verify(folder)` returns `(ok, errors, changes_md)` | Checks the delta |
-| `promote --by NAME` | `promote(folder, by)` returns `(ok, errors, message)` | Applies it. Never prompts. |
+| `write --by NAME --delta FILE` | `write(folder, ops, by)` returns `{status, errors, reasons, message}` | The gate in one call: applied, held or refused. Exit code 0, 2 or 1. |
+| `approve --by NAME [--note N]` | `approve(folder, by, note)` | A person approves held lines (the oldest, or the one for a note) |
+| `reject --by NAME --reason WHY` | `reject(folder, by, reason, note)` | A person rejects them. The note is archived as skipped, the lines are kept. |
+| `protect --topic T [--off]` | `protect(folder, topic, on)` | Marks a topic: a new fact there needs one person, a change needs two |
+| `verify` | `verify(folder)` returns `(ok, errors, changes_md)` | Checks a waiting delta without applying it |
+| `promote --by NAME` | `promote(folder, by)` returns `(ok, errors, message)` | Applies a waiting delta. Never prompts. |
 | `view --topic T` | `view(folder, topics)` returns markdown | A topic slice, sorted and stable |
 | `view --as-of DATE` | `view(folder, topics, as_of="2026-08-01")` | Only the facts in force on that date |
 | `view --key K` | `view(folder, keys=["k"])` | Only facts with those keys (works with every view) |
@@ -422,9 +513,22 @@ old topic files in `_archive/stamp-vN/`, and leaves every hash unchanged. Promot
 the compact archive unless the manifest sets `snapshot_every` to `0`. Versions before the first
 archived delta (for example a 1.0 folder after `migrate`) cannot be rebuilt.
 
+### From 1.2 to 2.0
+
+A 1.2 folder works as is, and its ledger format does not change. `verify` and `promote` work as
+before. `write` works on it at once: quotes are required, and the three layers apply with the
+default of 30 days. Facts with no saved date count as settled, so run `stamp` first. New folders
+get `review_after_days: 30` and `max_value_chars: 300`. In the change report an update to a
+young fact now counts as `low`. A quote is kept in the archived delta of its version.
+
 ## 16. Limits and open questions
 
-- Verify checks structure, not truth. A wrong value can still pass. The gate is the guard.
+- The checks tie a change to its source note. They do not prove the note is true. A note that
+  states a wrong decision in plain words gives a valid quote. For settled facts and protected
+  topics the person is the guard. Elsewhere a new fact or a change to a young fact from such a
+  note is applied, so protect the topics that matter.
+- The quote check matches words. A value that restates the note in other numbers or units
+  (for example 0.08 for "8 percent") is refused and must be reworded.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
 - Token counts are estimates. One writer per folder is assumed.
 - Dates come from the first line of each note. A note without a date gives its facts no date,

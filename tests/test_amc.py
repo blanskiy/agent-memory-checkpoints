@@ -69,6 +69,13 @@ class AmcTest(unittest.TestCase):
         self.assertTrue(ok, errors)
         self.assertIn("Risk: **low**", report)
 
+    def test_only_skips_is_low_risk(self):
+        notes = ["0003-models.md", "0004-budget.md", "0005-standup.md"]
+        write_delta(self.out, [{"op": "skip", "source": notes, "reason": "test"}])
+        ok, errors, report = amc.verify(self.out)
+        self.assertTrue(ok, errors)
+        self.assertIn("Risk: **low**", report)
+
     def test_unused_note_fails(self):
         write_delta(self.out, [o for o in load_delta(self.out) if o["op"] != "skip"])
         self.expect_error("0005-standup.md is not the source of any op")
