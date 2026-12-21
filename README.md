@@ -74,14 +74,14 @@ python amc_mcp.py --root /path/to/memory --host 0.0.0.0 --port 8765
 ```
 
 - The agent connects to `http://HOST:8765/mcp` and sends `Authorization: Bearer <agent token>` or `X-API-Key: <agent token>`.
-- Tools: `list_folders`, `status`, `view` (with `topics`, `as_of`, `keys`, `version`, `include_all`, `history`), `add_note`, `write_delta`, `verify`, `init`.
+- Tools: `list_folders`, `status`, `view` (with `topics`, `as_of`, `keys`, `version`, `include_all`, `history`), `add_note`, `write`, `write_delta`, `verify`, `init`. `write` is the gate in one call: applied, held or refused. The agent cannot approve.
 - Each memory folder is a subfolder of the root. Paths cannot leave the root.
 - Local only? Leave out `--host`. It listens on 127.0.0.1. Behind a proxy, add `--allowed-host your.host.name`.
 - Local client over stdio: `python amc_mcp.py --root /path/to/memory --transport stdio`.
 
 **The agent cannot approve its own memory.** There is no promote tool. A person promotes in one of two ways:
 
-1. The review page at `http://HOST:8765/review?folder=NAME`. Log in with any user name and the reviewer token.
+1. The review page at `http://HOST:8765/review?folder=NAME`. Log in with any user name and the reviewer token. It lists each held change with its report and the approvals it has, and has Approve and Reject buttons.
    It shows the change report and an "Approve and promote" button.
 2. The command line: `python amc.py promote /path/to/memory/NAME --by YourName`.
 
@@ -124,7 +124,7 @@ Prior art and what AMC adds are listed in section 13 of the spec.
 
 ## Status
 
-v2.0 is a draft on this branch: one gate for every change (`write`), a quote with each change, and three layers of approval. v1.2 is released. It adds dates in facts, the as-of view,
+v2.0 is on main as a draft spec: one gate for every change (`write`), a quote with each change, and three layers of approval. v1.2 is released. It adds dates in facts, the as-of view,
 key lookup, a compact archive with a snapshot every 25 versions, rebuild of any version, and roll-up modes (spec section 7.1). The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
 
 Roll-up cost: on the benchmark's 600-note timeline, 60 roll-ups cost $1.51 with Sonnet 5.5 one at a time. Sent through the Message Batches API they cost half and finished about 5x faster. With Haiku 5.5 in one batch they cost $0.06, about 25x less, and 58 of 60 passed verify on the single try (the other two go back for a retry). Batch is for many independent roll-ups, such as many folders overnight or a backfill. One folder's roll-ups still run in order.

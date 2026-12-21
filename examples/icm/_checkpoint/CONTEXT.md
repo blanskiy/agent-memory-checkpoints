@@ -1,4 +1,4 @@
-# _checkpoint: roll up a stage's output (AMC 1.1)
+# _checkpoint: roll up a stage's output (AMC 2.0)
 
 This stage follows AMC, Agent Memory Checkpoints. See SPEC.md in the AMC repo.
 
@@ -47,3 +47,11 @@ It also writes `changes.md` in the draft folder.
 - Risk `review` (updates or drops): read each one.
 - When happy: `python _tools/amc.py promote <stage>/output --by <your name>`.
   It applies the delta, regenerates `checkpoint.md` and archives the notes. Nothing is deleted.
+
+## Write time instead of roll-up (AMC 2.0)
+A stage agent that writes a note can record its facts at once, without this helper stage:
+- Add `"quote"` to each add, update and drop: words copied from the note that state the fact.
+- Hand the lines in: `python _tools/amc.py write <stage>/output --by <agent name> --delta lines.jsonl`.
+- `APPLIED`: done. `REFUSED`: fix the listed lines and send again. `HELD`: a person runs
+  `approve` or `reject`. The agent goes on with its work and still reads its note.
+Keep this helper stage for notes written by people or by tools that cannot write fact lines.
