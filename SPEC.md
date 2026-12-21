@@ -34,8 +34,8 @@ Section 15 covers moving from 1.1.
 
 **New in 1.1.** The JSON ledger is now the source of truth, and `checkpoint.md` is generated
 from it. The ledger is split by topic, so an agent loads only what it needs. Every fact has a
-stable id and a hash. Each checkpoint is incremental: the model writes only a short list of
-changes (a delta), never the whole state. A `redact` op removes personal or secret text while
+stable id and a hash. Each checkpoint is incremental: the model proposes only a short list of
+changes (a delta), never the whole state, and a script writes them. A `redact` op removes personal or secret text while
 keeping the fact and its history (section 6.1). Section 15 covers moving from 1.0.
 
 **What AMC is.** AMC is a standalone protocol for agent memory. It defines a ledger,
@@ -76,7 +76,7 @@ person approves the ones that touch settled facts.
 | Fact | One line in a topic file: a key, a value, a status, its sources and a hash. |
 | Delta | Fact lines: the changes the new notes make to the ledger, one JSON object per line. |
 | Quote | Words copied from a source note that state the fact. The gate finds them in the note. |
-| Writer | Whoever hands fact lines to the gate: the agent that wrote the note, a roll-up model, or a person. |
+| Writer | Whoever hands fact lines to the gate: the agent that wrote the note, a roll-up model, or a person. A writer only proposes. The script checks the lines and is the only thing that changes the ledger. |
 | View | Markdown generated from the ledger. `checkpoint.md` is the full view. |
 | Archive | `_archive/vN/`. Notes and deltas already applied in checkpoint N. Never deleted. |
 | Gate | The script that checks fact lines and applies them, holds them for a person, or refuses them. Nothing else writes the ledger. |
@@ -286,8 +286,9 @@ The gate treats both the same and trusts neither. A roll-up can run in two modes
   `ai_query` over a table of prompts. Each answer still goes through verify. A delta that fails
   goes back to the live mode with its errors.
 
-A small, cheap model MAY write the deltas, because verify catches structure errors and the gate
-catches risky changes. Keep a retry: a small model fails verify more often.
+A small, cheap model MAY propose the deltas. The model never changes the ledger: the script
+checks each delta and applies it. Verify refuses a delta with structure errors and the gate
+holds risky changes. Keep a retry: a small model fails verify more often.
 
 Measured on the 600-note stress timeline of the benchmark (60 roll-ups, list prices):
 
@@ -449,7 +450,7 @@ The core idea of rolling a log into a snapshot is old. AMC does not claim it.
 **What AMC adds.** Each item exists somewhere in parts. AMC is the first open protocol we
 know of that puts them together for plain-file agent memory, with a reference tool:
 
-1. **The model writes deltas, never state.** It proposes a few `add`, `update`, `drop` or `skip`
+1. **The model proposes deltas, never state. A script writes them.** The model proposes a few `add`, `update`, `drop` or `skip`
    lines. Old facts are out of its reach, so rewrite loss cannot happen by design.
    Each line carries a quote, and a script finds the quote and the numbers in the source note.
 2. **A keyed ledger with one active value per key.** Stale facts cannot sit next to new ones.
@@ -502,8 +503,8 @@ folder with a delta waiting.
 ### From 1.0 to 1.1
 
 In 1.0 the model rewrote `checkpoint.json` and `checkpoint.md` each time, and the script
-checked that nothing was lost. In 1.1 the model writes only a delta, and the markdown is
-generated. `amc.py migrate` turns a 1.0 `checkpoint.json` into a ledger with one topic, using
+checked that nothing was lost. In 1.1 the model proposes only a delta, a script applies it, and
+the markdown is generated. `amc.py migrate` turns a 1.0 `checkpoint.json` into a ledger with one topic, using
 the old fact ids as keys. The old files move to `_archive/v1.0/`.
 
 ### From 1.1 to 1.2
