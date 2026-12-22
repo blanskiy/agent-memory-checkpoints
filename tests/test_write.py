@@ -1,4 +1,6 @@
 """Tests for the gate in one call: amc.write and the write command (AMC 2.0)."""
+import contextlib
+import itertools
 import json
 import shutil
 import subprocess
@@ -65,6 +67,55 @@ class WriteTest(unittest.TestCase):
         r = amc.write(self.out, update(self.note(2, "2026-03-01", NEXT)), by="agent-7")
         self.assertEqual(r["status"], "held", r)
         return r
+
+    def two_held(self):
+        """Two held changes, on two old facts. Returns nothing; notes 3 and 4 wait."""
+        src = self.note(2, "2026-01-06", "Decision: a small line is a line with l_quantity of 5 or less.")
+        r = amc.write(self.out, [{"op": "add", "topic": "sales", "key": "small_line", "source": [src],
+                                  "value": "A small line has l_quantity <= 5.",
+                                  "quote": "a small line is a line with l_quantity of 5 or less"}], by="agent-7")
+        self.assertEqual(r["status"], "applied", r)
+        self.assertEqual(amc.write(self.out, update(self.note(3, "2026-03-01", NEXT)), by="agent-7")["status"], "held")
+        src = self.note(4, "2026-03-02", "Decision: a small line is now a line with l_quantity of 3 or less.")
+        r = amc.write(self.out, [{"op": "update", "topic": "sales", "key": "small_line", "source": [src],
+                                  "value": "A small line has l_quantity <= 3.", "reason": "new decision",
+                                  "quote": "a small line is now a line with l_quantity of 3 or less"}], by="agent-7")
+        self.assertEqual(r["status"], "held", r)
+
+    @contextlib.contextmanager
+    def disk_order(self, backwards):
+        """A folder can list its files in any order. Force one."""
+        real = Path.glob
+        Path.glob = lambda p, pat: iter(sorted(real(p, pat), reverse=backwards))
+        try:
+            yield
+        finally:
+            Path.glob = real
+
+    def test_held_changes_are_listed_oldest_first(self):
+        self.two_held()
+        for backwards in (False, True):
+            with self.disk_order(backwards):
+                self.assertEqual([h["name"] for h in amc.held(self.out)], ["0003-bulk", "0004-bulk"])
+
+    def test_approve_and_reject_take_the_change_that_was_named(self):
+        for named in ("4", "0004", "0004-bulk", "0004-bulk.md"):
+            for act, backwards in itertools.product(("approve", "reject"), (False, True)):
+                with self.subTest(named=named, act=act, backwards=backwards), self.disk_order(backwards):
+                    self.tearDown()
+                    self.setUp()
+                    self.two_held()
+                    r = (amc.approve(self.out, "Dana", named) if act == "approve"
+                         else amc.reject(self.out, "Dana", "not decided", named))
+                    self.assertEqual(r["status"], "applied", r)
+                    self.assertEqual([h["name"] for h in amc.held(self.out)], ["0003-bulk"])
+
+    def test_a_note_that_is_not_held_is_refused(self):
+        self.two_held()
+        for named in ("9", "0001-bulk", "nothing"):
+            r = amc.approve(self.out, "Dana", named)
+            self.assertEqual(r["status"], "refused", (named, r))
+        self.assertEqual(len(amc.held(self.out)), 2)
 
     def test_update_to_a_stable_fact_is_held_until_a_person_approves(self):
         r = self.held_update()
