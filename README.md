@@ -93,6 +93,35 @@ approval is refused. The two tokens must be different, or the server will not st
 Put the server behind HTTPS (a reverse proxy or your platform's ingress) before you expose it.
 Keep the reviewer token out of agent prompts, tools and logs.
 
+## Lessons from real notes
+
+We replayed 136 real commits from three software projects through the 2.0 gate, one note per
+commit, with Claude Sonnet 5.5 proposing the fact lines. The memory was then checked against
+each project's own documents. Three lessons for anyone who wires a model to `amc.py write`:
+
+1. **Give the model room to answer.** With an output limit of 2,000 tokens, 7 of 136 notes were
+   lost: the answer was cut off in the middle of a line and the gate refused it twice. With 6,000
+   to 8,000 tokens no note was lost. The largest answer needed about 3,300 tokens.
+2. **Never send a cut-off answer to the gate.** If the model stops because it hit its output
+   limit (`stop_reason` is `max_tokens` in the Anthropic API), ask again with more room. A note
+   whose lines are refused stays in the folder, so the agent still reads it. Do not skip it
+   silently.
+3. **Tell the model what a fact is.** These prompt rules capped the changes from one note at 6
+   (before: up to 9) and doubled the share of updates over new facts:
+   - Record a fact only if it would change a later answer or a later decision.
+   - At most 6 change lines for one note.
+   - Prefer `update` over `add`. Look for an existing key first.
+   - A note that removes, renames, replaces or rolls back something must update or drop every
+     fact about the old state, also when the note does not name those facts.
+
+What the replay showed: 3 of 136 notes needed a person on the first run. The gate took 30 to 55 ms
+per note. On the project with the fullest documents, 86 of the 87 facts that the documents cover
+were supported. In six places the memory was right and a hand-kept project document was out of
+date. Limits: one run per setting, one model, and a model as the judge. The prompt rules did
+not lower the total number of facts (113 against 114 on one project), so size is still held by
+the token budget, not by the prompt. A note that does not say what it changed, such as a bare
+"rollback", can leave a stale fact.
+
 ## What is in this repo
 
 | Path | What it is |
