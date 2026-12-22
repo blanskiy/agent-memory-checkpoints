@@ -136,7 +136,12 @@ def held(out):
             ops = read_jsonl(p)
             notes = sorted({s for op in ops for s in _op_sources(op)}, key=note_num)
             found.append({"name": p.stem, "path": p, "ops": ops, "notes": notes})
-    return sorted(found, key=lambda h: note_num(h["name"]))
+    return sorted(found, key=lambda h: (_held_num(h["name"]), h["name"]))
+
+
+def _held_num(name):
+    """The number of a held change. Its name is a note name without the .md."""
+    return note_num(str(name) + ".md")
 
 
 def open_notes(out, after):
@@ -1195,7 +1200,10 @@ def _pick_held(out, note):
     if note is None:
         return waiting[0], ""
     for h in waiting:
-        if str(note) in (h["name"], h["name"] + ".md") or note_num(h["name"]) == note_num(str(note)):
+        if str(note).strip() in (h["name"], h["name"] + ".md"):
+            return h, ""
+    for h in waiting:
+        if re.fullmatch(r"\s*\d+\s*", str(note)) and _held_num(h["name"]) == int(note):
             return h, ""
     return None, f"No held change for note {note}. Held: {', '.join(h['name'] for h in waiting)}"
 
