@@ -14,7 +14,7 @@ authors:
   - given-names: Bruce
     family-names: Lanskiy
     alias: blanskiy
-version: "2.0.0"
+version: "2.0.1"
 doi: "10.5281/zenodo.25389433"
 identifiers:
   - type: doi
