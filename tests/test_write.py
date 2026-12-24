@@ -26,7 +26,7 @@ def update(src, value="A bulk line has l_quantity >= 40.",
 class WriteTest(unittest.TestCase):
     def setUp(self):
         self.out = Path(tempfile.mkdtemp())
-        led = amc.Ledger.empty(6000)
+        led = amc.Ledger.empty(6000, amc.APPROVAL)
         led.facts["sales"] = []
         led.manifest["topics"]["sales"] = {"description": "Sales rules"}
         led.save(self.out)
@@ -235,7 +235,7 @@ class LayersTest(unittest.TestCase):
 
     def setUp(self):
         self.out = Path(tempfile.mkdtemp())
-        led = amc.Ledger.empty(6000)
+        led = amc.Ledger.empty(6000, amc.APPROVAL)
         for t in ("sales", "policies"):
             led.facts[t] = []
             led.manifest["topics"][t] = {"description": t}

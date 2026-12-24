@@ -4,15 +4,22 @@
 
 | | |
 |---|---|
-| Version | 2.0 |
+| Version | 3.0 |
 | Author | Bruce Lanskiy (GitHub: blanskiy) |
-| Date | 2026-12-21 |
+| Date | 2026-12-24 |
 | License | This document: CC BY 4.0. Code: Apache 2.0. |
 | DOI | All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433) |
 | Reference implementation | `amc.py` in this repo |
 | Example integration | ICM, the Interpreted Context Methodology by Jake Van Clief |
 
 The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
+
+**New in 3.0.** Nobody has to approve. In trust mode, the default for new folders, a line that
+passes the checks is stored at once. The rank of its sender decides which fact is in force, a conflict is shown to the
+reader, and any note can be undone (section 9). Approval stays as an option: for a
+protected topic, or for a whole folder in approval mode. A folder from 2.0 or before keeps its
+approvals until its owner changes the mode (section 15). Test results, good and bad, are in
+[RESULTS.md](RESULTS.md).
 
 **New in 2.0.** One gate for every change, in one call (`amc.py write`, sections 7 to 9).
 A writer hands in fact lines and gets one answer at once: applied, held for a person, or refused
@@ -39,7 +46,7 @@ changes (a delta), never the whole state, and a script writes them. A `redact` o
 keeping the fact and its history (section 6.1). Section 15 covers moving from 1.0.
 
 **What AMC is.** AMC is a standalone protocol for agent memory. It defines a ledger,
-checkpoints, verification and a human gate. It works for any agent that keeps memory in files,
+checkpoints, verification, ranks for senders and an optional human gate. It works for any agent that keeps memory in files,
 whatever framework runs it: Claude Code, LangGraph, Copilot agents, ICM or a custom loop.
 It is not tied to a model or a platform either. It is plain files, so it runs on any storage:
 a local folder, a Git repo, a network share, S3, ADLS or a Unity Catalog volume. A lakehouse
@@ -58,12 +65,12 @@ hurts quality, or reads a summary it wrote itself, which slowly loses or bends f
 
 Both failures are known. Long context degrades answers. LLM-rewritten memory drifts and drops
 facts (see section 13). What is missing is a simple, open, file-based rule set that keeps the
-agent's load small, keeps every fact for the human, and lets a person approve each change.
+agent's load small, keeps every fact for the human, and shows who said what.
 
 AMC is that rule set. It uses an old, proven pattern: small change records, kept in order,
 rolled up now and then into an approved checkpoint. It adds what agent memory needs. The
-changes are written by a model, so a script checks each one against its source note, and a
-person approves the ones that touch settled facts.
+changes are proposed by a model, so a script checks each one against its source note, and the
+rank of the sender decides whether it replaces what is known.
 
 ## 2. Terms
 
@@ -77,10 +84,14 @@ person approves the ones that touch settled facts.
 | Delta | Fact lines: the changes the new notes make to the ledger, one JSON object per line. |
 | Quote | Words copied from a source note that state the fact. The gate finds them in the note. |
 | Writer | Whoever hands fact lines to the gate: the agent that wrote the note, a roll-up model, or a person. A writer only proposes. The script checks the lines and is the only thing that changes the ledger. |
+| Sender | Who sent a note: a person, or `agent` for the agent's own notes. Comes from a login or a channel, never from the model. |
+| Rank | How much a sender counts in a topic: decides, the agent's checked work, or anyone else (section 9.1). |
+| Claim | What a weaker sender said against a fact. Kept in the topic `unconfirmed`, never in force. |
+| Owner | The person who runs the folder: sets the mode, the topics and who decides. |
 | View | Markdown generated from the ledger. `checkpoint.md` is the full view. |
 | Archive | `_archive/vN/`. Notes and deltas already applied in checkpoint N. Never deleted. |
-| Gate | The script that checks fact lines and applies them, holds them for a person, or refuses them. Nothing else writes the ledger. |
-| Memory checkpoint | An approved version of the ledger. In this spec "checkpoint" always means this. It is not an execution checkpoint, the saved run state that frameworks such as LangGraph also call a checkpoint. |
+| Gate | The script that checks fact lines and applies them, holds them for a person, or refuses them. In trust mode it also applies the ranks. Nothing else writes the ledger. |
+| Memory checkpoint | A version of the ledger that passed the gate. In this spec "checkpoint" always means this. It is not an execution checkpoint, the saved run state that frameworks such as LangGraph also call a checkpoint. |
 
 ## 3. Folder layout
 
@@ -93,6 +104,7 @@ memory-folder/
   checkpoint.md          generated view of all active facts. Never edited by hand.
   0012-fix-joins.md      notes newer than the checkpoint
   0013-standup.md
+  _senders.json          who sent each open note (section 9.1). Often absent.
   _checkpoint_draft/
     delta.jsonl          a roll-up delta being checked by hand (verify, promote). Often absent.
   _held/
@@ -119,6 +131,10 @@ lake. Keep it for folders where the full view no longer fits the budget.
 
 The view ends with its version line: checkpoint number, notes covered and approver. Its first
 lines are the same at every checkpoint, so a prompt cache can reuse the part that did not change.
+
+In trust mode the view starts with a short rule that explains its marks (section 9.3). The
+agent MUST NOT use a line under `unconfirmed` as an answer. It SHOULD say so when the fact it uses is
+marked ONLY SOURCE or DISPUTED.
 
 ### 4.1 Past dates and single facts
 
@@ -150,14 +166,16 @@ does not have to work out which period a date falls in. For one fact, the agent 
 | `reason` | Required for superseded and dropped facts. |
 | `hash` | First 16 hex characters of SHA-256 over the canonical JSON of `topic`, `key`, `value`, `status`. |
 | `redacted`, `redacted_in`, `redact_reason` | Set by a `redact` op: `true`, the checkpoint version, and why. |
+| `said_by` | The sender of the note the fact came from (3.0). Set by the gate. |
+| `weak` | `true` if the agent rewrote a fact that only a weak sender had stated. It keeps the low rank. Set by the gate. |
 | `valid_from` | Date the fact became true: the date of its newest source note, or `null` if the note has no date. Set by the tool (1.2). |
 | `valid_to` | For a superseded or dropped fact: the date it stopped being true (the date of the note that replaced or dropped it). |
 | `closed_in` | The checkpoint that superseded or dropped it. |
 | `recorded_on`, `closed_on` | The dates the gate approved the fact and its closing. |
 
 `valid_from` and `valid_to` are the time a fact held in the world. `recorded_on` and `closed_on`
-are the time the memory learned it. Keeping both is a bitemporal record. The dates are not part
-of the fact hash, so 1.1 ledgers stay valid. They are derived from archived notes and can be
+are the time the memory learned it. Keeping both is a bitemporal record. The dates and the
+sender are not part of the fact hash, so 1.1 ledgers stay valid. They are derived from archived notes and can be
 checked against them.
 
 A topic MUST have at most one active fact per key. So "what is true now" is never ambiguous.
@@ -165,7 +183,7 @@ A topic MUST have at most one active fact per key. So "what is true now" is neve
 ### 5.2 The manifest
 
 ```json
-{"amc": "2.0", "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
+{"amc": "3.0", "mode": "trust", "decides": {"data-owner": ["budget"]}, "version": 2, "covers_through": 5, "next_id": 6, "token_budget": 6000,
  "snapshot_every": 25, "review_after_days": 30, "max_value_chars": 300, "approved_by": "Bruce", "approved_on": "2026-12-18", "ledger_hash": "…",
  "topics": {"budget": {"description": "Spend limits", "facts": 1, "active": 1, "hash": "…",
                        "protected": true}}}
@@ -173,6 +191,9 @@ A topic MUST have at most one active fact per key. So "what is true now" is neve
 
 The topic hash covers the hashes of all its facts. The ledger hash covers all topic hashes.
 One hash compare tells a reader, or a cache, whether anything changed.
+
+`mode` is `trust` or `approval`. A manifest without it is in approval mode. `decides` lists the
+topics each person decides about, or `["*"]` for all (section 9.1).
 
 `snapshot_every` (default 25) sets how often promote saves a full ledger snapshot (section 10).
 `0` keeps the 1.1 archive: a copy of every touched topic file and of `checkpoint.md` at every
@@ -228,8 +249,11 @@ Memory changes in one way only. A writer hands fact lines to the gate (`amc.py w
 | Answer | Meaning |
 |---|---|
 | `applied` | The ledger changed. The notes moved to the archive. |
-| `held` | The lines wait in `_held/` for a person. The answer says why. Later writes go on. |
+| `held` | The lines wait in `_held/` for a person. The answer says why. Later writes go on. In trust mode only protected topics and redacts wait. |
 | `refused` | Nothing changed. Each reason names the line and the rule, so the writer can fix it. |
+
+In trust mode the answer also lists in `told` what the ranks did, for example "kept as
+unconfirmed, contributor does not decide about storage". Nothing is set aside in silence.
 
 One operation per line:
 
@@ -239,6 +263,7 @@ One operation per line:
 | `add` | topic, key, value, source, quote | New fact. Fails if the key already has an active fact. |
 | `update` | topic, key, value, source, quote, reason | New fact. The old active fact is superseded. |
 | `drop` | topic, key, source, quote, reason | The active fact is dropped |
+| `undo` | topic, key, source, quote, on (optional date) | Trust mode only. The fact says again what it said before. See 9.4. |
 | `skip` | source, reason | A note with no lasting facts, like a standup |
 | `redact` | id, source, reason, also (optional list) | Removes a fact's text everywhere. See 6.1. |
 
@@ -323,20 +348,84 @@ checks:
 8. Every `add`, `update` and `drop` has a quote, and the quote stands in one of its source
    notes, word for word (case, spacing and punctuation aside).
 9. Every number in a new value stands in a source note or in the value it replaces.
+   For an undo the value MUST be that of the older fact it puts back.
 10. A value has at most `max_value_chars` characters (default 300).
 
 Checks 8 to 10 tie each change to its evidence. They stop a change with no source, a wrong
 number, and a fact that grows into a log. `amc.py verify` runs checks 1 to 7 on a waiting
 delta and checks 8 and 9 on every line that carries a quote, so a delta from a 1.2 roll-up
-still passes. `write` requires all ten.
+still passes. `write` requires all ten. The fields `said_by`, `weak` and `restores` are set by the gate. It removes them from
+the lines a writer hands in, and `verify` refuses a draft that has them.
 
 The script writes `changes.md` from the data: new topics, added, updated (old and new value),
 dropped and skipped notes. The model does not write this report, so it cannot hide a change.
 Errors come back as a list, so an agent can fix its delta and try again.
 
-## 9. Three layers of approval
+## 9. Who decides: trust mode
 
-Lines that pass the checks fall into one of three layers.
+A person who must approve each change becomes the bottleneck, and often cannot judge the fact either. So
+in trust mode the gate does four things instead: it saves at once, ranks the sender, shows conflicts,
+and makes undo easy. Nothing is held, except in a protected topic (9.5) and for a redact.
+
+### 9.1 Senders and ranks
+
+Every note has a sender. The program that takes in the message MUST get it from a login or a channel. It
+MUST NOT take a name from the model or from the text of the note. It passes the sender to the gate
+(`--sender`, or `sender=` in code), or records it for an open note (`set_sender`). A recorded sender wins
+over one that is given later. A note with no sender counts as the agent's own.
+
+| Rank | Who |
+|---|---|
+| 3 | A person who decides about the topic. The owner lists them in `decides`. |
+| 2 | `agent`: the agent's own notes about its work |
+| 1 | Everyone else |
+
+Ranks are per topic. The same person can decide about `storage` and be anyone else in `budget`. For
+personal preferences, give each user a topic that only they decide about. A line that cites several notes has the rank of the weakest sender.
+
+While `decides` is empty all senders are equal: the newest line wins and there are no marks. From the
+first entry on, writers cannot make topics, so a weak sender cannot move a claim to a new topic. The owner makes
+them (`amc.py topic`).
+
+### 9.2 The rules
+
+1. A line changes a fact only if its sender ranks at least as high as the fact. Between equals the newest wins,
+   however old the fact is.
+2. A weaker line is kept as a claim in the topic `unconfirmed`, in the sender's own words. The fact stays in
+   force. There is at most one claim per fact, the newest.
+3. When a sender who may change the fact speaks, the claim is settled and closed.
+4. A weak sender's fact with nothing against it is in force. It is marked ONLY SOURCE.
+5. Repeating a claim does not make it stronger.
+6. The agent repeats what people say, so it is not a second source. Its own weaker lines are left out, it cannot
+   settle a claim, and a weak fact that it rewrites stays weak.
+
+A fact from before 3.0 has no sender. It ranks like the agent's work.
+
+### 9.3 Marks in the view
+
+| Mark | Meaning |
+|---|---|
+| `ONLY SOURCE: contributor` | Only somebody who does not decide said it. Nothing speaks against it. Use it. |
+| `DISPUTED: data-steward decided last, after data-owner` | Two people who decide disagree. The fact shown is the newest and is in force. |
+| `said by contributor, not in force` | A claim under `unconfirmed`. Never the answer. |
+
+The DISPUTED mark does not repeat the older value. In a test, an open model often answered with the
+older value when the mark showed it. The older value is in the history view.
+
+### 9.4 Undo
+
+An `undo` line puts back what a fact said before. Use it when a message says that an earlier one was a
+mistake. With `on`, it works only if the fact in force has that date. If there was nothing
+before, the fact is dropped. The sender needs the rank to change the fact.
+
+`amc.py undo FOLDER --note 0012 --by NAME` undoes everything one note changed. It writes a new note that
+records the undo. A fact that changed again later stays as it is. Undo deletes nothing, and it never brings
+back redacted text.
+
+### 9.5 Approval mode and protected topics
+
+Approval is an option. `amc.py mode FOLDER approval` turns it on for a whole folder, and that is AMC 2.0.
+Ranks and claims do not apply there. Lines that pass the checks fall into one of three layers.
 
 | Layer | When | What happens |
 |---|---|---|
@@ -351,10 +440,11 @@ Young facts change often and settled ones rarely, so a change to a settled fact 
 worth a person's minute. On the 600-note stress timeline, with Sonnet 5.5 as the writer, 97% of
 the notes were handled automatically, 16 needed one person and 2 needed two.
 
-**Protected topics.** The owner marks a topic with `amc.py protect --topic T` (`"protected":
+**Protected topics.** These work in both modes. The owner marks a topic with `amc.py protect --topic T` (`"protected":
 true` in the manifest). Use it for the topics where a wrong fact does the most harm, such as
-policies or standing instructions. The automatic layer has one known gap: a new false fact
-that quotes its note truthfully passes the checks. In a protected topic it waits for a person.
+policies or standing instructions. In both modes a new false fact that quotes its note
+truthfully passes the checks. In a protected topic it waits for a person. In trust mode only
+protected topics wait for people, and a redact, which needs one person because it cannot be undone.
 
 With `review_after_days` set to `0`, every update waits for a person.
 
@@ -394,9 +484,9 @@ With `snapshot_every = 0`, promote also copies every touched topic file and `che
 
 ## 11. Conformance
 
-An implementation conforms to AMC 2.0 when it follows sections 3 to 10: the layout, the read
-rule, the ledger, the fact rules, fact lines through one gate, the ten checks, the risk rule
-and the archive. The three levels of 1.x are gone. A tool that only reads MAY call itself an
+An implementation conforms to AMC 3.0 when it follows sections 3 to 10: the layout, the read
+rule, the ledger, the fact rules, fact lines through one gate, the ten checks, trust mode and the
+archive. Approval mode (9.5) is optional. The three levels of 1.x are gone. A tool that only reads MAY call itself an
 AMC reader when it follows sections 3 to 5.
 
 ## 12. Storage and backends
@@ -442,6 +532,10 @@ The core idea of rolling a log into a snapshot is old. AMC does not claim it.
   LLM-consolidated memory degrades. Supports keeping raw notes and gating consolidation.
 - **Filesystem-Based Memory for LLM Agents, arXiv:2607.26637.** Agents drop facts when they
   reorganize memory files. A keep-every-fact rule helps.
+- **Trust in agent memory.** Ranking sources, showing conflicts and undoing a source are known ideas, and AMC does not
+  claim them. Examples: rule-based conflict resolution for shared memory (arXiv:2611.41382), a firewall
+  against laundering the origin of a memory (arXiv:2607.29167), and MemTxn, which checks that a source supports an update and
+  recovers earlier states (arXiv:2607.27834).
 - **Recent work on stale derived memory**, such as DUNE (arXiv:2612.03740) and Revision-Ready
   Memory (arXiv:2612.16362).
 - **Product features.** Context compaction in agent products, and execution checkpointers in
@@ -459,10 +553,9 @@ know of that puts them together for plain-file agent memory, with a reference to
    and caches know when to refresh.
 4. **Topic partitions with a read rule.** The agent loads only the slices a task needs.
 5. **Every note is accounted for.** Each note feeds a fact or an explicit, reasoned skip.
-6. **One gate with three answers**, in milliseconds, and three layers of approval: automatic,
-   one person, two people. A held change comes with a script-built change report and never
-   blocks the writer. Every automatic approval is
-   labeled as such.
+6. **One gate that nobody has to wait for.** It answers at once, ranks the sender, shows
+   conflicts and can undo a note. Approval by one or two people is there for the topics that
+   need it, with a script-built change report, and never blocks the writer.
 7. **Replayable change log.** Archived deltas rebuild any past version, like a table log.
 8. **Plain files first, and an optional table mapping**, so any tool, any storage and any data
    platform can adopt it.
@@ -477,6 +570,12 @@ AMC is model-agnostic and storage-agnostic. It needs no database, vector store o
 |---|---|---|
 | `status` | | Says whether a checkpoint is due, with tokens per topic |
 | `write --by NAME --delta FILE` | `write(folder, ops, by)` returns `{status, errors, reasons, message}` | The gate in one call: applied, held or refused. Exit code 0, 2 or 1. |
+| `write ... --sender NAME` | `write(folder, ops, by, sender)` | Trust mode: the sender's rank decides. The answer has `told`. |
+| `undo --note N --by NAME` | `undo(folder, note, by)` | Puts back what every fact said before one note |
+| `topic --topic T` | `add_topic(folder, topic, description)` | The owner makes a topic |
+| `decides --who NAME --topic T [--off]` | `set_decides(folder, who, topic, on)` | The owner says who decides |
+| `mode trust\|approval` | `set_mode(folder, mode)` | The owner switches the mode |
+| | `set_sender(folder, note, sender)` | Records who sent an open note |
 | `approve --by NAME [--note N]` | `approve(folder, by, note)` | A person approves held lines (the oldest, or the one for a note) |
 | `reject --by NAME --reason WHY` | `reject(folder, by, reason, note)` | A person rejects them. The note is archived as skipped, the lines are kept. |
 | `protect --topic T [--off]` | `protect(folder, topic, on)` | Marks a topic: a new fact there needs one person, a change needs two |
@@ -494,6 +593,7 @@ AMC is model-agnostic and storage-agnostic. It needs no database, vector store o
 `amc_mcp.py` is an optional MCP server over Streamable HTTP or stdio. It exposes reading,
 notes, deltas and verify to the agent, but no promote. People promote on its review page, bound
 to the draft they saw, or with `amc.py promote`. This keeps the gate (section 9) outside the model.
+The sender comes from the `X-AMC-Sender` header, which the calling app sets from its own login. No tool has an argument for it.
 
 `examples/icm/` shows one integration: AMC as a helper stage in an ICM workspace. `examples/sample/` is a small
 folder with a delta waiting.
@@ -523,12 +623,24 @@ default of 30 days. Facts with no saved date count as settled, so run `stamp` fi
 get `review_after_days: 30` and `max_value_chars: 300`. In the change report an update to a
 young fact now counts as `low`. A quote is kept in the archived delta of its version.
 
+### From 2.0 to 3.0
+
+A 2.0 folder works as is and stays in approval mode, because its manifest has no `mode`. Nothing that waited for
+a person starts to apply by itself. To switch: `amc.py mode FOLDER trust`, then say who decides with
+`amc.py decides`. Approve or reject what is still held first, or later. New folders start in trust mode. Use
+`amc.py init FOLDER --mode approval` for the old way. A program that made folders with `Ledger.empty()` and relies on held changes
+MUST now pass `mode="approval"`.
+
 ## 16. Limits and open questions
 
 - The checks tie a change to its source note. They do not prove the note is true. A note that
-  states a wrong decision in plain words gives a valid quote. For settled facts and protected
-  topics the person is the guard. Elsewhere a new fact or a change to a young fact from such a
-  note is applied, so protect the topics that matter.
+  states a wrong decision in plain words gives a valid quote. In trust mode the rank is the
+  guard: a person who decides and is wrong is believed until somebody undoes it. Protect the topics that matter.
+- Trust is only as good as the sender's name. If the app lets a user choose the name, ranks mean nothing.
+- After a person who decides takes a fact back and there was no older value, the memory does not remember that. A weaker
+  sender can state it again, and it shows as ONLY SOURCE.
+- Every save writes several small files, and every view holds all active facts. On network storage a save is slower than one call to a
+  managed service, and a memory of 1,000 facts needs a higher token budget (RESULTS.md).
 - The quote check matches words. A value that restates the note in other numbers or units
   (for example 0.08 for "8 percent") is refused and must be reworded.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
@@ -538,8 +650,7 @@ young fact now counts as `low`. A quote is kept in the archived delta of its ver
 - Redaction matches exact text. Rewordings in old notes need the reviewer's help (6.1).
   Copies outside the folder, such as Git history, table history or backups, are out of AMC's
   reach. Redact is not erasure on its own.
-- To be measured on a benchmark (run on Azure Databricks, but the method does not depend on it): tokens, cost, accuracy and stale-fact errors for a
-  growing folder, a plain summary, AMC 1.0, the full AMC 1.1 view and AMC 1.1 topic slices.
+- Automatic trust was tested on made-up data only, one run per setup.
 
 ## 17. How to cite
 

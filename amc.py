@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v2.0.
+"""AMC: Agent Memory Checkpoints. Reference implementation of the AMC spec v3.0.
 
-Incremental, verified memory checkpoints for AI agents. See SPEC.md (v2.0).
+Incremental, verified memory checkpoints for AI agents. See SPEC.md (v3.0).
 
+    python amc.py init    <memory_folder> [--token-budget 6000] [--mode trust|approval]
+    python amc.py topic   <memory_folder> --topic T [--description TEXT]
+    python amc.py decides <memory_folder> --who NAME --topic T [--off]
+    python amc.py write   <memory_folder> --by WRITER [--sender NAME] --delta FILE
+    python amc.py undo    <memory_folder> --note 0012 --by NAME
+    python amc.py mode    <memory_folder> trust|approval
     python amc.py status  <memory_folder> [--max-files 10] [--max-tokens 8000]
     python amc.py verify  <memory_folder>
     python amc.py promote <memory_folder> --by NAME
@@ -10,11 +16,14 @@ Incremental, verified memory checkpoints for AI agents. See SPEC.md (v2.0).
     python amc.py view    <memory_folder> [--topic T ...] [--key K ...] [--version N]
                           [--all | --history | --as-of YYYY-MM-DD]
     python amc.py stamp   <memory_folder>
-    python amc.py init    <memory_folder> [--token-budget 6000]
     python amc.py migrate <memory_folder> [--topic general]
 
 The ledger in ledger/ is the source of truth: one JSONL file per topic plus
 ledger/_manifest.json. checkpoint.md is generated from it.
+
+Two modes. In "trust" mode (the default for new folders) nobody approves: a line that passes the
+checks is stored at once, the sender's rank decides which fact is in force, conflicts are shown,
+and any note can be undone. In "approval" mode (AMC 2.0) risky changes wait for a person.
 
 A checkpoint is incremental. The checkpoint step (an LLM or a person) writes
 only _checkpoint_draft/delta.jsonl: a short list of operations for the notes
@@ -42,7 +51,7 @@ try:
 except AttributeError:
     pass
 
-AMC_VERSION = "2.0"
+AMC_VERSION = "3.0"
 # A note is NNNN-short-name.md: four or more digits. 10000-x.md is a note too.
 COMMIT_RE = re.compile(r"^(\d{4,})-.+\.md$")
 NEAR_MISS_RE = re.compile(r"^\d{1,3}-.+\.md$")  # looks like a note, is not one
@@ -61,6 +70,12 @@ STATUSES = ("active", "superseded", "dropped")
 OPS = ("topic", "add", "update", "drop", "skip", "redact")
 RISKY_OPS = ("update", "drop", "redact")
 CHANGE_OPS = ("add", "update", "drop")
+TRUST, APPROVAL = "trust", "approval"   # the two modes of a folder
+SAID = "unconfirmed"        # the topic that keeps what weaker senders said against a fact
+AGENT = "agent"             # the sender of the agent's own notes. Never give this name to a person.
+SENDERS = "_senders.json"   # note name -> sender, for notes that are still open
+DECIDES, CHECKED, ANYONE = 3, 2, 1   # ranks: decides about the topic, the agent's own work, everyone else
+GATE_FIELDS = ("said_by", "weak", "restores")   # only the gate sets these on a fact line
 REVIEW_AFTER_DAYS = 30    # an update to a fact that has stood this long waits for a person
 MAX_VALUE_CHARS = 300     # a value states one fact; it is not a log
 REDACTED = "[redacted]"
@@ -167,8 +182,8 @@ class Ledger:
         self.approvals = 0                # how many people must approve it (0, 1 or 2)
 
     @classmethod
-    def empty(cls, budget=6000):
-        return cls({"amc": AMC_VERSION, "version": 0, "covers_through": 0, "next_id": 1,
+    def empty(cls, budget=6000, mode=TRUST):
+        return cls({"amc": AMC_VERSION, "mode": mode, "decides": {}, "version": 0, "covers_through": 0, "next_id": 1,
                     "token_budget": budget, "snapshot_every": SNAPSHOT_EVERY,
                     "review_after_days": REVIEW_AFTER_DAYS, "max_value_chars": MAX_VALUE_CHARS,
                     "approved_by": "", "approved_on": "", "ledger_hash": "", "topics": {}}, {})
@@ -198,6 +213,11 @@ class Ledger:
             if f["key"] == key and f["status"] == "active":
                 return f
         return None
+
+    @property
+    def mode(self):
+        """A folder made before 3.0 has no mode. It keeps its approvals until the owner changes that."""
+        return self.manifest.get("mode", APPROVAL)
 
     def refresh_hashes(self):
         for t, rows in self.facts.items():
@@ -242,16 +262,72 @@ class Ledger:
         write_text(out / LEDGER / MANIFEST, json.dumps(self.manifest, indent=2, ensure_ascii=False) + "\n")
 
 
+# ---------- who said it (trust mode) ----------
+
+READ_RULE = (
+    "How to read this memory: a fact is in force unless a mark says otherwise. ONLY SOURCE: a sender "
+    "who does not decide said it and nothing speaks against it, so use it. DISPUTED: two people who "
+    "decide disagree. The fact shown is the newest and is in force. Lines under \"" + SAID + "\" are "
+    "claims against a fact by senders who do not decide. The fact stays in force, never the claim.")
+
+
+class Trust:
+    """Ranks and marks for one ledger. The sender comes from the caller, never from the model.
+
+    manifest["decides"] is {sender: [topics]}, or ["*"] for every topic. While it is empty all
+    senders are equal: the newest line wins and no marks are shown.
+    """
+
+    def __init__(self, ledger):
+        self.table = ledger.manifest.get("decides") or {}
+        self.on = ledger.mode == TRUST and bool(self.table)
+        self.replaced = {f["superseded_by"]: f for f in ledger.all_facts() if f.get("superseded_by")}
+
+    def rank_of(self, sender, topic):
+        if not self.table:
+            return DECIDES
+        if sender == AGENT:
+            return CHECKED
+        topics = self.table.get(sender, [])
+        return DECIDES if "*" in topics or topic in topics else ANYONE
+
+    def rank(self, fact):
+        """The rank of a fact. A fact from before 3.0 has no sender and ranks like the agent's work."""
+        return ANYONE if fact.get("weak") else self.rank_of(fact.get("said_by", AGENT), fact["topic"])
+
+    def before(self, fact):
+        """The fact that this one replaced, or None. Text that was redacted never comes back."""
+        old = self.replaced.get(fact.get("id"))
+        return None if old is None or old.get("redacted") else old
+
+    def mark(self, fact):
+        """What a reader must know about a fact, or ''."""
+        if not self.on:
+            return ""
+        who = fact.get("said_by", "unknown sender")
+        if fact["topic"] == SAID:
+            return f" said by {who}, not in force"
+        if self.rank(fact) == ANYONE:
+            return f" ONLY SOURCE: {who}"
+        old = self.before(fact)
+        if old and old.get("said_by") != fact.get("said_by") and self.rank(old) == self.rank(fact) == DECIDES:
+            return f" DISPUTED: {who} decided last, after {old.get('said_by', 'unknown sender')}"
+        return ""
+
+
 # ---------- views ----------
 
 def render(ledger, topics=None, include_all=False, title=True, keys=None):
     """Markdown view of the ledger. Generated, never hand-written."""
     m = ledger.manifest
+    trust = Trust(ledger)
     lines = []
     if title:
         # The top lines never change. The version goes last, so a prompt cache keeps
         # every topic that did not change in this checkpoint.
         lines += ["# Memory checkpoint", "", "Generated by amc.py from ledger/. Do not edit.", ""]
+    if trust.on:
+        lines += [READ_RULE, ""]
     for t in sorted(ledger.facts):
         if topics and t not in topics:
             continue
@@ -266,11 +342,11 @@ def render(ledger, topics=None, include_all=False, title=True, keys=None):
             lines.append("- none")
         for f in sorted(rows, key=lambda f: (f["key"], fid_num(f["id"]))):
             extra = "" if f["status"] == "active" else f" ({f['status']}: {f.get('reason', '')})"
-            lines.append(f"- **{f['key']}**: {f['value']} [{f['id']}]{extra}")
+            lines.append(f"- **{f['key']}**: {f['value']} [{f['id']}]{trust.mark(f)}{extra}")
         lines.append("")
     if title:
         lines += [f"Checkpoint v{m['version']}. Covers notes through {m['covers_through']:04d}. "
-                  f"Approved by {m.get('approved_by') or '-'} on {m.get('approved_on') or '-'}.", ""]
+                  f"{'Applied' if ledger.mode == TRUST else 'Approved'} by {m.get('approved_by') or '-'} on {m.get('approved_on') or '-'}.", ""]
     return "\n".join(lines)
 
 
@@ -405,7 +481,8 @@ def render_history(ledger, out, topics=None, keys=None):
                 when = (f"Open from note {_mark(oldest_source(f), fd.start(f))} until note "
                         f"{_mark(newest_source(f), fd.end(f))}, then dropped. "
                         f"Why: {f.get('reason', '')}")
-            lines.append(f"- **{f['key']}** [{f['id']}]: {f['value']} | {when}")
+            said = f"Said by {f['said_by']}. " if f.get("said_by") else ""
+            lines.append(f"- **{f['key']}** [{f['id']}]: {f['value']} | {said}{when}")
         lines.append("")
     return "\n".join(lines)
 
@@ -422,6 +499,9 @@ def render_as_of(ledger, out, date, topics=None, keys=None):
     lines = [f"# Memory as of {date}, checkpoint v{m['version']}", "",
              f"Generated by amc.py. Do not edit. The facts in force on {date}: valid on or "
              f"before that date and not yet replaced or dropped.", ""]
+    trust = Trust(ledger)
+    if trust.on:
+        lines += [READ_RULE, ""]
     undated = []
     shown = 0
     for t in sorted(ledger.facts):
@@ -441,7 +521,7 @@ def render_as_of(ledger, out, date, topics=None, keys=None):
             if start > date:
                 continue
             span = f"since {start}" + (f", until {end}" if end else "")
-            rows.append(f"- **{f['key']}**: {f['value']} [{f['id']}] ({span})")
+            rows.append(f"- **{f['key']}**: {f['value']} [{f['id']}]{trust.mark(f)} ({span})")
         if rows:
             desc = m["topics"].get(t, {}).get("description", "")
             lines += [f"## {t}" + (f": {desc}" if desc else ""), ""] + rows + [""]
@@ -451,7 +531,7 @@ def render_as_of(ledger, out, date, topics=None, keys=None):
     if undated:
         lines += ["## Facts with no known date", "",
                   "These may or may not apply on that date. Their notes carry no date."] + \
-                 [f"- **{f['topic']}/{f['key']}**: {f['value']} [{f['id']}] ({f['status']})"
+                 [f"- **{f['topic']}/{f['key']}**: {f['value']} [{f['id']}]{trust.mark(f)} ({f['status']})"
                   for f in undated] + [""]
     return "\n".join(lines)
 
@@ -582,6 +662,7 @@ def apply_delta(ledger, ops, pending, version, dates=None):
             new.manifest["next_id"] += 1
             fact = {"id": fid, "topic": topic, "key": key, "value": value, "status": "active",
                     "source": src, "version": version, "valid_from": when(src)}
+            fact.update({k: op[k] for k in ("said_by", "weak") if op.get(k)})
             fact["hash"] = fact_hash(fact)
             if kind == "update":
                 old_text = current["value"]
@@ -688,6 +769,7 @@ def evidence_errors(ledger, ops, notes, need_quote=False):
     """
     limit = int(ledger.manifest.get("max_value_chars") or 0)
     active = {(f["topic"], f["key"]): f for f in ledger.all_facts() if f.get("status") == "active"}
+    by_id = {f["id"]: f for f in ledger.all_facts()}
     errors = []
     for n, op in enumerate(ops, 1):
         kind = op.get("op")
@@ -710,6 +792,12 @@ def evidence_errors(ledger, ops, notes, need_quote=False):
         if quote or need_quote:
             old = active.get((str(op.get("topic", "")), str(op.get("key", ""))))
             known = numbers_in(text) | (numbers_in(old["value"]) if old else set())
+            if op.get("restores"):  # an undo: the value is that of an older fact, not of the note
+                back = by_id.get(op["restores"])
+                if back is None or back["value"] != value:
+                    errors.append(f"{where}: the value is not that of {op['restores']}")
+                    continue
+                known |= numbers_in(value)
             missing = sorted(numbers_in(value) - known)
             if missing:
                 errors.append(f"{where}: {', '.join(missing)} is not in the source note"
@@ -724,7 +812,11 @@ def review_reasons(ledger, ops, dates):
     review_after_days (default 30). One person: an update to a fact that has stood that long or
     has no date, and a new fact in a protected topic. Two people: a drop, a redact, and an
     update inside a protected topic. dates: note name -> YYYY-MM-DD.
+
+    In trust mode only two things wait: a change in a protected topic, as above, and a redact
+    (one person), because it cannot be undone.
     """
+    trust = ledger.mode == TRUST
     days = int(ledger.manifest.get("review_after_days", REVIEW_AFTER_DAYS) or 0)
     topics = ledger.manifest.get("topics", {})
     by_id = {f["id"]: f for f in ledger.all_facts()}
@@ -736,7 +828,9 @@ def review_reasons(ledger, ops, dates):
         name = f"{topic}/{op.get('key')}"
         guarded = bool(topics.get(topic, {}).get("protected"))
         if kind == "redact":
-            reasons.append((2, f"{where}: redact removes the text of {op.get('id')} for good"))
+            reasons.append((1 if trust else 2, f"{where}: redact removes the text of {op.get('id')} for good"))
+        elif trust and not guarded:
+            continue
         elif kind == "drop":
             reasons.append((2, f"{where}: drop closes {name}"))
         elif kind == "add" and guarded:
@@ -783,6 +877,9 @@ def check_draft(out, need_quote=False, only=None):
     bad = [n for n, op in enumerate(ops, 1) if not isinstance(op, dict)]
     if bad:
         return errors + [f"Delta line {n} is not a JSON object" for n in bad], "", None, [], set()
+    if not need_quote:  # a roll-up draft. Lines from the gate always need a quote.
+        errors += [f"delta line {n}: {k} is set by the gate, not by the writer"
+                   for n, op in enumerate(ops, 1) for k in GATE_FIELDS if k in op]
     if only is None:
         pending = open_notes(out, int(ledger.manifest.get("covers_through", 0)))
     else:
@@ -931,6 +1028,17 @@ def rebuild(folder, version):
             ledger = Ledger(m0, {t: [] for t in m0.get("topics", {})})
     if version == base:
         return ledger
+
+    def adopt(led, meta):
+        """Topics the owner made (amc.py topic) are in the manifest, not in a delta."""
+        for t, info in (meta or {}).get("topics", {}).items():
+            if t not in led.facts and not info.get("facts"):
+                led.facts[t] = []
+                led.manifest["topics"][t] = {"description": info.get("description", "")}
+        led.refresh_hashes()
+
+    after_base = arch / f"v{base + 1}" / "previous-manifest.json"
+    adopt(ledger, json.loads(read_text(after_base)) if after_base.exists() else None)
     # A redact rewrites old text in the archive, so versions before it cannot match their old hash.
     redact_after = set()
     for v in range(base + 1, now + 1):
@@ -950,8 +1058,9 @@ def rebuild(folder, version):
         nxt = arch / f"v{v + 1}" / "previous-manifest.json"
         meta = cur.manifest if v == now else (
             json.loads(nxt.read_text(encoding="utf-8")) if nxt.exists() else None)
+        adopt(new, meta)
         if meta:
-            for k in ("approved_by", "approved_on", "token_budget"):
+            for k in ("mode", "decides", "approved_by", "approved_on", "token_budget"):
                 if k in meta:
                     new.manifest[k] = meta[k]
             if (meta.get("ledger_hash") and not any(r > v for r in redact_after)
@@ -1065,6 +1174,7 @@ def promote(folder, by, need_quote=False, only=None):
     shutil.move(str(out / DRAFT / DELTA), str(arch / DELTA))
     if (out / DRAFT / "changes.md").exists():
         (out / DRAFT / "changes.md").unlink()   # a copy is saved in the archive
+    _forget_senders(out)
     msg = (f"Checkpoint v{version} is live. {len(covered)} notes moved to {arch}. "
            f"Topics rewritten: {', '.join(sorted(touched)) or 'none'}.")
     if every and version % every == 0:
@@ -1122,10 +1232,12 @@ def view(folder, topics=None, include_all=False, history=False, as_of=None, keys
 # ---------- commands ----------
 
 AUTO = "auto (gate, low risk)"
+AUTO_TRUST = "auto (trust)"
 
 
-def _answer(status, errors=(), reasons=(), message=""):
-    return {"status": status, "errors": list(errors), "reasons": list(reasons), "message": message}
+def _answer(status, errors=(), reasons=(), message="", told=()):
+    return {"status": status, "errors": list(errors), "reasons": list(reasons), "told": list(told),
+            "message": message}
 
 
 def _clear_draft(out):
@@ -1139,18 +1251,162 @@ def _clear_draft(out):
         pass
 
 
-def write(folder, ops, by):
-    """The gate in one call (AMC 2.0). Hand in fact lines for the open notes, get one answer.
+def note_senders(out):
+    """Who sent each open note: {note name: sender}."""
+    return json.loads(read_text(Path(out) / SENDERS) or "{}")
 
-    Returns {"status", "errors", "reasons", "message"}:
-      applied  the ledger changed and the notes moved to the archive
-      held     the lines wait in _held/ for a person (approve or reject). The writer can go on:
-               later writes are not blocked.
-      refused  nothing changed. errors names each line and rule.
-    by names the writer. A writer cannot approve.
-    """
+
+def set_sender(folder, note, sender):
+    """Record who sent an open note. Call it from the login or channel, never with a name the model gave."""
     out = Path(folder)
-    ops = list(ops or [])
+    if not str(sender).strip():
+        raise ValueError("Give the sender's name.")
+    if not (out / note).is_file():
+        raise ValueError(f"No open note {note} in this folder.")
+    known = note_senders(out)
+    known[note] = str(sender).strip()
+    write_text(out / SENDERS, json.dumps(known, indent=1, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def _forget_senders(out):
+    """Keep only the notes that are still in the folder. The facts carry the sender of the others."""
+    known = note_senders(out)
+    left = {n: who for n, who in known.items() if (out / n).is_file()}
+    if left != known:
+        write_text(out / SENDERS, json.dumps(left, indent=1, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def _claim_key(topic, key):
+    full = f"{topic}.{key}"
+    if len(full) <= 80:
+        return full
+    return full[:63] + "-" + hashlib.sha256(full.encode("utf-8")).hexdigest()[:16]
+
+
+def route(ledger, ops, senders):
+    """Trust mode: turn the proposed lines into the lines their senders may write.
+
+    senders: note name -> sender. Returns (lines, errors, told). told says in plain words what
+    the ranks did, so nothing happens in silence.
+
+    1. A line changes a fact only if its sender ranks at least as high as the fact. Newest wins.
+    2. A weaker line is kept as a claim in the topic "unconfirmed". The fact stays in force.
+    3. The agent's own weaker lines are left out. It repeats people, so it is not a second source.
+       It cannot settle an open claim, and what it makes of a weak fact stays weak.
+    4. undo puts back what the fact said before, or drops it if there was nothing before.
+    """
+    trust, limit = Trust(ledger), int(ledger.manifest.get("max_value_chars") or MAX_VALUE_CHARS)
+    fixed, topics = trust.on, set(ledger.facts)
+    out, errors, told = [], [], []
+    now = {(f["topic"], f["key"]): f for f in ledger.all_facts() if f["status"] == "active"}
+
+    def put(topic, key, value, op, me):
+        """Add or update, whichever fits. The writer does not have to know which."""
+        old = now.get((topic, key))
+        line = {"topic": topic, "key": key, "value": value, "said_by": me}
+        line.update({k: op[k] for k in ("quote", "source", "restores") if k in op})
+        if old is not None and old["value"] == value:
+            if topic == SAID or trust.rank(old) >= trust.rank_of(me, topic):
+                return
+            out.append({"op": "drop", **{k: v for k, v in line.items() if k not in ("value", "restores")},
+                        "reason": "said again by a stronger sender"})
+            old = None
+        line["op"] = "update" if old else "add"
+        if old:
+            line["reason"] = str(op.get("reason") or "the note says so")
+            if me == AGENT and trust.rank(old) == ANYONE:
+                line["weak"] = True
+        if topic not in topics and (topic == SAID or not fixed):
+            topics.add(topic)
+            out.append({"op": "topic", "topic": topic,
+                        "description": "claims against a fact, not in force" if topic == SAID else ""})
+        out.append(line)
+        now[topic, key] = {k: v for k, v in line.items() if k in ("topic", "key", "value", "said_by", "weak")}
+
+    for n, op in enumerate(ops, 1):
+        kind, topic, key = op.get("op"), str(op.get("topic", "")), str(op.get("key", ""))
+        if kind == "topic":
+            if topic in topics:
+                continue
+            if fixed or topic == SAID:
+                errors.append(f"delta line {n}: the owner sets the topics here. Use one of: "
+                              + ", ".join(sorted(topics - {SAID})))
+                continue
+            topics.add(topic)
+            out.append(op)
+            continue
+        # A line is as strong as its weakest source.
+        who = [senders.get(s, AGENT) for s in _op_sources(op)] or [AGENT]
+        me = min(who, key=lambda s: trust.rank_of(s, topic))
+        if kind not in CHANGE_OPS + ("undo",):
+            out.append({**op, "said_by": me} if kind in OPS else op)
+            continue
+        if topic == SAID or (fixed and topic not in topics):
+            errors.append(f"delta line {n}: no topic {topic} to write to. Use one of: "
+                          + ", ".join(sorted(topics - {SAID})))
+            continue
+        name = f"{topic}/{key}"
+        old, claim = now.get((topic, key)), now.get((SAID, _claim_key(topic, key)))
+        if kind in ("drop", "undo") and old is None:
+            told.append(f"{name}: nothing to {kind}, it has no fact in force")
+            continue
+        if old is not None and (trust.rank_of(me, topic) < trust.rank(old) or (claim and me == AGENT and trust.on)):
+            if me == AGENT:
+                told.append(f"{name}: left out, the agent cannot change this fact")
+            else:  # the sender's own words, so a reader sees what was said
+                words = str(op.get("quote") or op.get("value") or "")[:limit]
+                put(SAID, _claim_key(topic, key), words, {k: v for k, v in op.items() if k != "restores"}, me)
+                told.append(f"{name}: kept as unconfirmed, {me} does not decide about {topic}")
+            continue
+        if kind == "undo" and "id" not in old:
+            told.append(f"{name}: not undone, this same write has just changed it")
+            continue
+        if kind == "undo":
+            if op.get("on") and op["on"] != old.get("valid_from"):
+                told.append(f"{name}: not undone, the fact in force is not from {op['on']}")
+                continue
+            prev = trust.before(old)
+            why = f"undo of {newest_source(old)}"
+            if prev is None:
+                kind, op = "drop", {**op, "reason": why + ", there was no value before"}
+            else:
+                op = {**op, "value": prev["value"], "restores": prev["id"], "reason": why}
+        if kind == "drop":
+            line = {k: v for k, v in op.items() if k not in ("on", "restores")}
+            out.append({**line, "op": "drop", "said_by": me, "reason": str(op.get("reason") or "the note says so")})
+            now.pop((topic, key))
+        else:
+            put(topic, key, str(op.get("value", "")).strip(), op, me)
+        if claim:  # a sender who decides has spoken, so the claim is settled
+            out.append({"op": "drop", "topic": SAID, "key": _claim_key(topic, key), "source": op.get("source"),
+                        "quote": op.get("quote"), "said_by": me, "reason": "settled by a sender who decides"})
+            now.pop((SAID, _claim_key(topic, key)))
+    cited = {s for op in out for s in _op_sources(op)}
+    for s in sorted({s for op in ops for s in _op_sources(op)} - cited):
+        out.append({"op": "skip", "source": [s], "said_by": senders.get(s, AGENT), "reason": "nothing new"})
+    return out, errors, told
+
+
+def write(folder, ops, by, sender=None):
+    """The gate in one call. Hand in fact lines for the open notes, get one answer.
+
+    Returns {"status", "errors", "reasons", "told", "message"}:
+      applied  the ledger changed and the notes moved to the archive. told lists what the ranks did.
+      held     the lines wait in _held/ for a person (approve or reject). The writer can go on:
+               later writes are not blocked. In trust mode only protected topics and redacts wait.
+      refused  nothing changed. errors names each line and rule.
+    by names the writer, the program or model that proposes the lines. sender names who sent the
+    notes. Take it from a login or a channel, never from the model. A sender recorded with
+    set_sender wins. Without a sender a note counts as the agent's own.
+    A writer cannot approve.
+    """
+    ops = [{k: v for k, v in op.items() if k not in GATE_FIELDS} if isinstance(op, dict) else op
+           for op in (ops or [])]
+    return _gate(folder, ops, by, sender)
+
+
+def _gate(folder, ops, by, sender=None):
+    out = Path(folder)
     if not str(by).strip():
         return _answer("refused", ["Give a name with by."])
     if not ops:
@@ -1158,6 +1414,21 @@ def write(folder, ops, by):
     if (out / DRAFT / DELTA).exists():
         return _answer("refused", [f"A delta is waiting in {DRAFT}/ (a roll-up in progress). "
                                    "Run promote, or take it out, then write again."])
+    try:
+        ledger = Ledger.load(out)
+    except ValueError as e:
+        return _answer("refused", [f"Ledger: {e}"])
+    told = []
+    if ledger is not None and ledger.mode == TRUST:
+        bad = [f"Delta line {n} is not a JSON object" for n, op in enumerate(ops, 1) if not isinstance(op, dict)]
+        if bad:
+            return _answer("refused", bad)
+        given = str(sender or AGENT).strip() or AGENT
+        senders = {s: given for op in ops for s in _op_sources(op)}
+        senders.update(note_senders(out))
+        ops, errors, told = route(ledger, ops, senders)
+        if errors:
+            return _answer("refused", errors)
     (out / DRAFT).mkdir(exist_ok=True)
     write_jsonl(out / DRAFT / DELTA, ops)
     errors, report, new, covered, _ = check_draft(out, need_quote=True)
@@ -1172,11 +1443,111 @@ def write(folder, ops, by):
         write_text(out / HELD / f"{name}.approvals.json",
                    json.dumps({"needed": new.approvals, "by": []}) + "\n")
         _clear_draft(out)
-        return _answer("held", reasons=new.review, message=report)
-    ok, errors, msg = promote(out, f"{AUTO}, writer {str(by).strip()}", need_quote=True)
+        return _answer("held", reasons=new.review, message=report, told=told)
+    if ledger.mode == TRUST:
+        label = f"{AUTO_TRUST}, sender {', '.join(sorted({op['said_by'] for op in ops if op.get('said_by')}))}"
+    else:
+        label = AUTO
+    ok, errors, msg = promote(out, f"{label}, writer {str(by).strip()}", need_quote=True)
     if not ok:
         _clear_draft(out)
-    return _answer("applied" if ok else "refused", errors, message=msg)
+    return _answer("applied" if ok else "refused", errors, message=msg, told=told if ok else ())
+
+
+def undo(folder, note, by, date=None):
+    """Put back what every fact said before one archived note. Returns like write().
+
+    Writes a new note that records the undo, so nothing is deleted. The ranks count here too: by is
+    the person who undoes it. A fact that changed again later stays as it is.
+    """
+    out = Path(folder)
+    if not str(by).strip():
+        return _answer("refused", ["Give your name with by."])
+    ledger = Ledger.load(out)
+    if ledger is None or ledger.mode != TRUST:
+        return _answer("refused", ["undo needs a folder in trust mode."])
+    want = str(note).strip()
+    names = {newest_source(f) for f in ledger.all_facts() if f.get("source")}
+    hit = [n for n in names if want in (n, n[:-3]) or (want.isdigit() and note_num(n) == int(want))]
+    if not hit:
+        return _answer("refused", [f"No fact comes from note {want}, so there is nothing to undo."])
+    bad, trust, rows = hit[0], Trust(ledger), []
+    mine = [f for f in ledger.all_facts() if newest_source(f) == bad and f["topic"] != SAID and not f.get("redacted")]
+    dropped = {(f["topic"], f["key"]): f for f in mine if f["status"] == "dropped"}
+    text = f"undo of {bad}"
+    for f in mine:
+        line = {"topic": f["topic"], "key": f["key"], "quote": text, "reason": text}
+        older = dropped.get((f["topic"], f["key"]))
+        if f["status"] == "active":
+            rows.append({"op": "undo", **line})
+            if older is not None and trust.before(f) is None:   # the note confirmed an older fact
+                rows.append({"op": "add", **line, "value": older["value"], "restores": older["id"]})
+        elif f["status"] == "dropped" and ledger.active(f["topic"], f["key"]) is None:
+            rows.append({"op": "add", **line, "value": f["value"], "restores": f["id"]})
+    if not rows:
+        return _answer("refused", [f"Every fact from {bad} has changed since, so there is nothing to undo."])
+    if open_notes(out, int(ledger.manifest.get("covers_through", 0))):
+        return _answer("refused", ["There are open notes. Write their fact lines first, then undo."])
+    nums = [int(ledger.manifest.get("covers_through", 0))] + [n for n, _ in commits(out, 0)]
+    name = f"{max(nums) + 1:04d}-undo.md"
+    write_text(out / name, f"# Undo, {date or datetime.date.today().isoformat()}\n\n{text}, by {str(by).strip()}\n")
+    res = _gate(out, [{**row, "source": [name]} for row in rows], by, sender=by)
+    if res["status"] == "refused":
+        (out / name).unlink()   # this call wrote it, and nothing refers to it
+    return res
+
+
+def _owner_ledger(folder):
+    ledger = Ledger.load(Path(folder))
+    if ledger is None:
+        raise ValueError("No ledger. Run init or migrate.")
+    bad = ledger.integrity_errors()
+    if bad:
+        raise ValueError("Ledger integrity check failed. Fix it first: " + bad[0])
+    return ledger
+
+
+def add_topic(folder, topic, description=""):
+    """The owner makes a topic. Needed once decides is set, because writers cannot add topics then."""
+    ledger = _owner_ledger(folder)
+    if not TOPIC_RE.match(topic) or topic == SAID:
+        raise ValueError(f"Bad topic name {topic}")
+    if topic in ledger.facts:
+        raise ValueError(f"Topic {topic} already exists.")
+    ledger.facts[topic] = []
+    ledger.manifest["topics"][topic] = {"description": description}
+    ledger.save(Path(folder), topics={topic})
+    return f"Topic {topic} is ready."
+
+
+def set_decides(folder, who, topic, on=True):
+    """The owner says who decides about a topic ("*" for all). From the first entry on, ranks count."""
+    ledger, who = _owner_ledger(folder), str(who).strip()
+    if not who or who == AGENT:
+        raise ValueError(f'Give a person\'s name. "{AGENT}" is kept for the agent\'s own notes.')
+    if topic != "*" and (topic not in ledger.facts or topic == SAID):
+        raise ValueError(f"No topic {topic} in this folder. Make it with the topic command first.")
+    table = ledger.manifest.setdefault("decides", {})
+    topics = set(table.get(who, [])) - {topic} | ({topic} if on else set())
+    table[who] = sorted(topics)
+    if not topics:
+        del table[who]
+    ledger.save(Path(folder), topics=set())
+    write_text(Path(folder) / "checkpoint.md", render(ledger))
+    note = "" if ledger.mode == TRUST else " This folder is in approval mode, so it has no effect yet."
+    return f"{who} {'decides' if on else 'no longer decides'} about {topic}.{note}"
+
+
+def set_mode(folder, mode):
+    """The owner switches a folder between trust and approval."""
+    if mode not in (TRUST, APPROVAL):
+        raise ValueError(f"mode is {TRUST} or {APPROVAL}")
+    ledger = _owner_ledger(folder)
+    ledger.manifest["mode"] = mode
+    ledger.manifest.setdefault("decides", {})
+    ledger.save(Path(folder), topics=set())
+    write_text(Path(folder) / "checkpoint.md", render(ledger))
+    return f"This folder is in {mode} mode."
 
 
 def protect(folder, topic, on=True):
@@ -1297,6 +1668,17 @@ def status(folder, max_files=10, max_tokens=8000):
             part = render(ledger, topics={t}, title=False)
             lines.append(f"  topic {t}: {meta.get('active', 0)} active of {meta.get('facts', 0)} facts, "
                          f"about {tokens(part)} tokens")
+        lines.append("Mode: trust, nobody approves" if ledger.mode == TRUST else "Mode: approval")
+        if ledger.mode == TRUST:
+            trust = Trust(ledger)
+            for who, about in sorted(trust.table.items()):
+                lines.append(f"  {who} decides about: {', '.join(about)}")
+            marks = [trust.mark(f) for f in ledger.all_facts() if f["status"] == "active"]
+            for word, name in (("not in force", "unconfirmed claims"), ("DISPUTED", "disputed facts"),
+                               ("ONLY SOURCE", "facts with a weak source only")):
+                count = sum(word in x for x in marks)
+                if count:
+                    lines.append(f"  {name}: {count}")
         bad = ledger.integrity_errors()
         if bad:
             lines.append(f"WARNING: ledger integrity check failed ({len(bad)} problems). Run verify.")
@@ -1358,6 +1740,7 @@ def _say(res):
     """Exit code 0 applied, 2 held for a person, 1 refused."""
     if res["status"] == "applied":
         print(f"APPLIED. {res['message']}")
+        print("".join(f"- {t}\n" for t in res.get("told", [])), end="")
         return 0
     if res["status"] == "held":
         print("HELD for a person:")
@@ -1369,14 +1752,14 @@ def _say(res):
     return 1
 
 
-def cmd_write(out, by, delta_file):
+def cmd_write(out, by, delta_file, sender=None):
     text = sys.stdin.read() if delta_file == "-" else read_text(Path(delta_file))
     try:
         ops = [json.loads(ln) for ln in text.splitlines() if ln.strip()]
     except ValueError as e:
         print(f"REFUSED: the delta is not JSON lines: {e}")
         return 1
-    return _say(write(out, ops, by))
+    return _say(write(out, ops, by, sender))
 
 
 def cmd_render(out):
@@ -1403,12 +1786,12 @@ def cmd_view(out, topics, include_all, history=False, as_of=None, keys=None, ver
     return 0
 
 
-def cmd_init(out, budget):
+def cmd_init(out, budget, mode=TRUST):
     if (out / LEDGER / MANIFEST).exists():
         print("A ledger already exists here.")
         return 1
-    Ledger.empty(budget).save(out)
-    print(f"Created {out / LEDGER / MANIFEST}. Write notes as NNNN-short-name.md.")
+    Ledger.empty(budget, mode).save(out)
+    print(f"Created {out / LEDGER / MANIFEST} in {mode} mode. Write notes as NNNN-short-name.md.")
     return 0
 
 
@@ -1425,7 +1808,7 @@ def cmd_migrate(out, topic):
         print(f"Bad topic name {topic}")
         return 1
     old = json.loads(old_path.read_text(encoding="utf-8"))
-    ledger = Ledger.empty(int(old.get("token_budget", 6000)))
+    ledger = Ledger.empty(int(old.get("token_budget", 6000)), APPROVAL)
     m = ledger.manifest
     m.update(version=int(old.get("version", 0)), covers_through=int(old.get("covers_through", 0)),
              approved_by=old.get("approved_by", ""), approved_on=old.get("approved_on", ""))
@@ -1471,7 +1854,8 @@ def main():
     p.add_argument("--by", required=True)
     w = sub.add_parser("write", help="the gate in one call: check fact lines, then apply, hold or refuse")
     w.add_argument("memory_folder")
-    w.add_argument("--by", required=True, help="the writer")
+    w.add_argument("--by", required=True, help="the writer: the program or model that proposes the lines")
+    w.add_argument("--sender", help="who sent the notes, from a login or channel. Default: the agent.")
     w.add_argument("--delta", metavar="FILE", required=True, help="JSON lines to write, or - for stdin")
     for name, text in (("approve", "a person approves held fact lines"),
                        ("reject", "a person rejects held fact lines")):
@@ -1501,6 +1885,23 @@ def main():
     i = sub.add_parser("init", help="start an empty ledger")
     i.add_argument("memory_folder")
     i.add_argument("--token-budget", type=int, default=6000)
+    i.add_argument("--mode", choices=(TRUST, APPROVAL), default=TRUST)
+    u = sub.add_parser("undo", help="put back what the facts said before one note (trust mode)")
+    u.add_argument("memory_folder")
+    u.add_argument("--note", required=True, help="the note number or name")
+    u.add_argument("--by", required=True, help="the person who undoes it")
+    tp = sub.add_parser("topic", help="the owner makes a topic")
+    tp.add_argument("memory_folder")
+    tp.add_argument("--topic", required=True)
+    tp.add_argument("--description", default="")
+    d = sub.add_parser("decides", help="the owner says who decides about a topic (trust mode)")
+    d.add_argument("memory_folder")
+    d.add_argument("--who", required=True)
+    d.add_argument("--topic", required=True, help="a topic, or * for all")
+    d.add_argument("--off", action="store_true", help="take the entry away")
+    md = sub.add_parser("mode", help="switch a folder between trust and approval")
+    md.add_argument("memory_folder")
+    md.add_argument("mode", choices=(TRUST, APPROVAL))
     g = sub.add_parser("migrate", help="convert a v1.0 checkpoint.json")
     g.add_argument("memory_folder")
     g.add_argument("--topic", default="general")
@@ -1524,7 +1925,13 @@ def run(a, out):
     if a.cmd == "promote":
         return cmd_promote(out, a.by)
     if a.cmd == "write":
-        return cmd_write(out, a.by, a.delta)
+        return cmd_write(out, a.by, a.delta, a.sender)
+    if a.cmd == "undo":
+        return _say(undo(out, a.note, a.by))
+    if a.cmd in ("topic", "decides", "mode"):
+        print(add_topic(out, a.topic, a.description) if a.cmd == "topic" else
+              set_decides(out, a.who, a.topic, not a.off) if a.cmd == "decides" else set_mode(out, a.mode))
+        return 0
     if a.cmd == "protect":
         print(protect(out, a.topic, not a.off))
         return 0
@@ -1541,7 +1948,7 @@ def run(a, out):
         print(msg)
         return 0
     if a.cmd == "init":
-        return cmd_init(out, a.token_budget)
+        return cmd_init(out, a.token_budget, a.mode)
     return cmd_migrate(out, a.topic)
 
 

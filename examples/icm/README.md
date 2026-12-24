@@ -22,6 +22,8 @@ ICM is one integration. AMC itself works with any file-based agent.
    | `amc.py status` says due | `_checkpoint/CONTEXT.md` | Check (human gate) |
 
 5. Run `python _tools/amc.py init <stage>/output` once per stage.
+   New folders are in trust mode: `write` saves at once. The roll-up below still ends at a human gate.
+   Add `--mode approval` if you want risky writes to wait for a person too.
 6. Name new stage outputs `NNNN-short-name.md`.
 
 The checkpoint is a helper stage. It has one job, writes a draft, and stops at a human gate.

@@ -45,13 +45,13 @@ class McpTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def rpc(self, client, method, params=None, token=AGENT):
-        headers = dict(MCP_HEADERS, Authorization=f"Bearer {token}")
+    def rpc(self, client, method, params=None, token=AGENT, sender=None):
+        headers = dict(MCP_HEADERS, Authorization=f"Bearer {token}", **({"X-AMC-Sender": sender} if sender else {}))
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
         return client.post("/mcp", headers=headers, json=body)
 
-    def call(self, client, name, **args):
-        r = self.rpc(client, "tools/call", {"name": name, "arguments": args})
+    def call(self, client, name, sender=None, **args):
+        r = self.rpc(client, "tools/call", {"name": name, "arguments": args}, sender=sender)
         self.assertEqual(r.status_code, 200, r.text)
         result = r.json()["result"]
         return result.get("isError", False), result["content"][0]["text"]
@@ -84,6 +84,7 @@ class McpTest(unittest.TestCase):
     def test_write_applies_low_risk_and_cannot_approve(self):
         with TestClient(self.app) as c:
             self.call(c, "init", folder="fresh")
+            amc_mcp.amc.set_mode(self.tmp / "fresh", "approval")
             self.call(c, "add_note", folder="fresh", short_name="cap",
                       text="# Cap 2026-01-05\nDecision: the compute cap is 150 USD.")
             ops = [{"op": "topic", "topic": "budget", "description": "Spend limits"},
@@ -193,6 +194,7 @@ class McpTest(unittest.TestCase):
     def test_reviewer_approves_a_held_change_on_the_page(self):
         with TestClient(self.app) as c:
             self.call(c, "init", folder="fresh")
+            amc_mcp.amc.set_mode(self.tmp / "fresh", "approval")
             self.call(c, "add_note", folder="fresh", short_name="cap",
                       text="# Cap 2026-01-05\nDecision: the compute cap is 150 USD.")
             self.call(c, "write", folder="fresh", ops=[
@@ -218,6 +220,34 @@ class McpTest(unittest.TestCase):
             self.assertEqual(r.json()["status"], "applied", r.text)
             err, text = self.call(c, "view", folder="fresh")
             self.assertIn("900 USD", text)
+
+    def test_the_sender_comes_from_the_header_of_the_note_not_from_the_model(self):
+        with TestClient(self.app) as c:
+            self.call(c, "init", folder="team")
+            path = self.tmp / "team"
+            amc_mcp.amc.add_topic(path, "storage", "How long data is kept")
+            amc_mcp.amc.set_decides(path, "data-owner", "storage")
+
+            def say(sender, day, value, **extra):
+                err, text = self.call(c, "add_note", sender=sender, folder="team", short_name="chat",
+                                      text=f"# Chat {day}\n{value}")
+                self.assertFalse(err, text)
+                op = {"op": "add", "topic": "storage", "key": "logs", "value": value, "quote": value,
+                      "source": [text.split()[1].rstrip(".")], **extra}
+                return op
+
+            op = say("data-owner", "2026-01-05", "Keep logs 36 months.")
+            self.assertIn("APPLIED", self.call(c, "write", folder="team", ops=[op])[1])
+            # the model claims to speak for the data owner, in the line and in the writer name, and the write
+            # call comes with that header. The note was sent by the contributor, and that is what counts.
+            op = say("contributor", "2026-02-05", "Keep logs 6 months.", said_by="data-owner")
+            err, text = self.call(c, "write", sender="data-owner", folder="team", ops=[op], writer="data-owner")
+            self.assertIn("kept as unconfirmed, contributor does not decide about storage", text)
+            err, text = self.call(c, "view", folder="team")
+            self.assertRegex(text, r"\*\*logs\*\*: Keep logs 36 months\.")
+            self.assertRegex(text, r"Keep logs 6 months\. \[F\d+\] said by contributor, not in force")
+            r = self.rpc(c, "tools/list")
+            self.assertNotIn("sender", str([t["inputSchema"] for t in r.json()["result"]["tools"]]))
 
     def test_no_reviewer_token_means_no_review_page(self):
         app = amc_mcp.build_app(self.store, AGENT, "", host="testserver", allowed_hosts=["testserver"])
