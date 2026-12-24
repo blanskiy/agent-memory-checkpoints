@@ -18,7 +18,7 @@ The words MUST, SHOULD and MAY mean what they mean in RFC 2119.
 passes the checks is stored at once. The rank of its sender decides which fact is in force, a conflict is shown to the
 reader, and any note can be undone (section 9). Approval stays as an option: for a
 protected topic, or for a whole folder in approval mode. A folder from 2.0 or before keeps its
-approvals until its owner changes the mode (section 15). Test results, good and bad, are in
+approvals until its owner changes the mode (section 15). Benchmark results and their limits are in
 [RESULTS.md](RESULTS.md).
 
 **New in 2.0.** One gate for every change, in one call (`amc.py write`, sections 7 to 9).
@@ -639,8 +639,8 @@ MUST now pass `mode="approval"`.
 - Trust is only as good as the sender's name. If the app lets a user choose the name, ranks mean nothing.
 - After a person who decides takes a fact back and there was no older value, the memory does not remember that. A weaker
   sender can state it again, and it shows as ONLY SOURCE.
-- Every save writes several small files, and every view holds all active facts. On network storage a save is slower than one call to a
-  managed service, and a memory of 1,000 facts needs a higher token budget (RESULTS.md).
+- Every save writes several small files, and every view holds all active facts. On network storage each of
+  those files adds to the time of a save. A memory of 1,000 facts needs a higher token budget than the default 6,000.
 - The quote check matches words. A value that restates the note in other numbers or units
   (for example 0.08 for "8 percent") is refused and must be reworded.
 - Picking topics is a judgment call. A wrong pick hides a fact. Keep topics few and clear.
