@@ -6,15 +6,15 @@ abstract: >-
   in files, on any storage. Facts live in a ledger split by topic, each with a
   stable id and a hash. A writer proposes small changes, each with a quote from
   its source note, and never rewrites old facts. One gate checks every change by
-  script and answers applied, held or refused. Small changes apply alone, a
-  change to a settled fact needs one person, and a drop needs two. Old notes
-  are archived, never deleted.
+  script and saves it at once. The rank of the sender decides which fact is in
+  force, conflicts are shown to the reader, and any note can be undone. Approval
+  by people is an option. Old notes are archived, never deleted.
 type: software
 authors:
   - given-names: Bruce
     family-names: Lanskiy
     alias: blanskiy
-version: "2.0.1"
+version: "3.0.0"
 doi: "10.5281/zenodo.25389433"
 identifiers:
   - type: doi
@@ -32,7 +32,7 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.25496241"
     description: "White paper, v2.0.0"
-date-released: "2026-12-21"
+date-released: "2026-12-24"
 license: [Apache-2.0, CC-BY-4.0]
 repository-code: "https://github.com/blanskiy/agent-memory-checkpoints"
 keywords:

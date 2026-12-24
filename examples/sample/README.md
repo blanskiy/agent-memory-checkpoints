@@ -1,6 +1,6 @@
 # Sample memory folder
 
-A tiny memory folder. Checkpoint v1 is live with two topics. Three new notes wait,
+A tiny memory folder from AMC 2.0, so it is in approval mode. For trust mode see `examples/trust/`. Checkpoint v1 is live with two topics. Three new notes wait,
 and a delta for them sits in `_checkpoint_draft/delta.jsonl`.
 The delta updates one fact (the judge model), adds a topic and a fact, and skips a standup note.
 So its risk is `review`.
