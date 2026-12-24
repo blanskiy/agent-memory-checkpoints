@@ -21,6 +21,9 @@ identifiers:
     value: "10.5281/zenodo.25389433"
     description: "Zenodo archive, all versions"
   - type: doi
+    value: "10.5281/zenodo.25610744"
+    description: "Zenodo archive of v3.0.0"
+  - type: doi
     value: "10.5281/zenodo.25496191"
     description: "Zenodo archive of v2.0.1"
   - type: doi
