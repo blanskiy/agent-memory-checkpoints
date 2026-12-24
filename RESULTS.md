@@ -38,6 +38,8 @@ The test code and the raw logs are not in this repo.
 - The pass rules were written down before each run. Nobody looked at the test data before.
 - **Pass** means, with both models: at most 3 points behind on quality, and at most 5% slower for a whole message and a whole
   question (median). A whole message is read, model and save.
+- In tests 2 and 3 the quality part of the rule covers one-fact and disputed questions. The plan set many-fact questions apart before
+  the run, so they are not part of the pass. AMC is clearly behind there with gpt-oss-120b.
 
 ## Test 1: small memory. Not passed
 

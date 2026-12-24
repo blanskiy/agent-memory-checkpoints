@@ -204,7 +204,7 @@ key lookup, a compact archive with a snapshot every 25 versions, rebuild of any 
 
 Roll-up cost: on the benchmark's 600-note timeline, 60 roll-ups cost $1.51 with Sonnet 5.5 one at a time. Sent through the Message Batches API they cost half and finished about 5x faster. With Haiku 5.5 in one batch they cost $0.06, about 25x less, and 58 of 60 passed verify on the single try (the other two go back for a retry). Batch is for many independent roll-ups, such as many folders overnight or a backfill. One folder's roll-ups still run in order.
 
-The white paper is a preprint on Zenodo. It still describes AMC 2.0, with approval: [Agent Memory Checkpoints: Verified, Risk-Gated Memory for File-Based AI Agents](https://doi.org/10.5281/zenodo.25437239).
+The white paper is a preprint on Zenodo. Version 3.0.0 describes AMC 3.0 and the three tests against Databricks agent memory: [Agent Memory Checkpoints: Verified, Source-Ranked Memory for File-Based AI Agents](https://doi.org/10.5281/zenodo.25437239).
 
 ## Contributing
 
@@ -221,6 +221,6 @@ AMC is open to read, use and discuss. Issues and feedback are welcome. Code and 
 
 Code and spec, v3.0.0: [10.5281/zenodo.25610744](https://doi.org/10.5281/zenodo.25610744). v2.0.1: [10.5281/zenodo.25496191](https://doi.org/10.5281/zenodo.25496191). v2.0.0: [10.5281/zenodo.25493913](https://doi.org/10.5281/zenodo.25493913). v1.2.0: [10.5281/zenodo.25458993](https://doi.org/10.5281/zenodo.25458993). v1.0.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433).
 
-White paper: Lanskiy, B. (2026). *Agent Memory Checkpoints: Verified, Risk-Gated Memory for File-Based AI Agents.* Zenodo. [10.5281/zenodo.25437239](https://doi.org/10.5281/zenodo.25437239)
+White paper: Lanskiy, B. (2026). *Agent Memory Checkpoints: Verified, Source-Ranked Memory for File-Based AI Agents.* Zenodo. v3.0.0: [10.5281/zenodo.25612249](https://doi.org/10.5281/zenodo.25612249). All versions: [10.5281/zenodo.25437239](https://doi.org/10.5281/zenodo.25437239)
 
 See also [CITATION.cff](CITATION.cff), or GitHub's "Cite this repository" button.
