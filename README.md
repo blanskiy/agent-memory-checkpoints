@@ -223,7 +223,7 @@ AMC is open to read, use and discuss. Issues and feedback are welcome. Code and 
 
 ## Cite
 
-Code and spec, v3.0.0: [10.5281/zenodo.25610744](https://doi.org/10.5281/zenodo.25610744). v2.0.1: [10.5281/zenodo.25496191](https://doi.org/10.5281/zenodo.25496191). v2.0.0: [10.5281/zenodo.25493913](https://doi.org/10.5281/zenodo.25493913). v1.2.0: [10.5281/zenodo.25458993](https://doi.org/10.5281/zenodo.25458993). v1.0.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433).
+Code and spec, v3.0.1: [10.5281/zenodo.25637414](https://doi.org/10.5281/zenodo.25637414). v2.0.1: [10.5281/zenodo.25496191](https://doi.org/10.5281/zenodo.25496191). v2.0.0: [10.5281/zenodo.25493913](https://doi.org/10.5281/zenodo.25493913). v1.2.0: [10.5281/zenodo.25458993](https://doi.org/10.5281/zenodo.25458993). v1.0.0: [10.5281/zenodo.25389434](https://doi.org/10.5281/zenodo.25389434). All versions: [10.5281/zenodo.25389433](https://doi.org/10.5281/zenodo.25389433).
 
 White paper: Lanskiy, B. (2026). *Agent Memory Checkpoints: Verified, Source-Ranked Memory for File-Based AI Agents.* Zenodo. v3.0.0: [10.5281/zenodo.25612249](https://doi.org/10.5281/zenodo.25612249). All versions: [10.5281/zenodo.25437239](https://doi.org/10.5281/zenodo.25437239)
 
