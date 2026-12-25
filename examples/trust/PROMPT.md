@@ -1,6 +1,6 @@
 # A prompt for the writer (trust mode)
 
-This is the prompt of test 1 in [RESULTS.md](../../RESULTS.md), where a team shares one memory. Give it to the model as the
+This prompt is for a memory that a team shares. Give it to the model as the
 system prompt. Then give it the current view and the new note. Put the topics of your folder in the last line.
 The script knows the sender. The prompt does not say who decides, and it does not need to.
 

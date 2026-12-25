@@ -29,15 +29,19 @@ The full spec is in [SPEC.md](SPEC.md).
 
 ## How good is it?
 
-We tested AMC against Databricks managed agent memory (beta) three times. **It did not pass the first two tests, both times on speed. It passed the third.**
+On a public benchmark with 600 made-up project notes, Claude Sonnet 5.5 answered the same SQL questions from three kinds of memory:
 
-- **Quality is level.** With 1,000 facts and Claude Sonnet 5.5, AMC had 250 of 260 one-fact questions right and Databricks 244. That gap is too small to count as a win.
-- **Speed was better in the last test.** The median question took 1.14 s against 1.73 s with Claude, and 1.19 s against 2.42 s with the open model gpt-oss-120b.
-- **One clear weak spot.** On questions that need many facts, with gpt-oss-120b, AMC had 17 of 40 right and Databricks 27.
+| Memory | Right answers, of 80 | Prompt tokens per answer at 600 notes |
+|---|---|---|
+| Every note | 80 | 220,858 |
+| Summary rewritten by the model | 80 | 9,880 |
+| AMC 1.1 | 80 | 7,800 |
 
-**The code in this repo is not the whole setup of tests 2 and 3.** It has the trust rules, but the parts for writing, saving and reading a
-large memory are private for now. So this repo alone does not reproduce those numbers. It holds the same memory as the code of test 1, the small one,
-which passed on quality and failed on speed. All numbers and limits: [RESULTS.md](RESULTS.md).
+- **Accuracy is a tie.** AMC read about 28 times fewer tokens than the full notes. The summary was nearly as small.
+- **What AMC adds is control.** Every fact has a source, dates and a hash, a script checks each change, and old values stay readable.
+- **Questions about a past date are mixed.** The AMC history view had 40 of 40 right on the 600-note set, and 36 of 40 on the 200-note set, where the full notes had 40.
+
+These runs used AMC 1.1. **They do not measure automatic trust, which is new in 3.0.** All numbers and limits: [RESULTS.md](RESULTS.md).
 
 ## Try it (2 minutes, Python 3.9+, no installs)
 
@@ -171,7 +175,7 @@ the token budget, not by the prompt. A note that does not say what it changed, s
 | Path | What it is |
 |---|---|
 | `SPEC.md` | The AMC spec, v3.0 |
-| `RESULTS.md` | The three tests against Databricks agent memory, with the weak spots |
+| `RESULTS.md` | Results of the public benchmark, with the limits |
 | `amc.py` | Reference tool: `write`, `undo`, `topic`, `decides`, `mode`, `approve`, `reject`, `protect`, `status`, `verify`, `promote`, `view`, `render`, `init`, `migrate`, `stamp`. Standard library only. |
 | `amc_mcp.py` | MCP server (Streamable HTTP and stdio) with a review page for people. Needs `requirements-mcp.txt`. |
 | `examples/trust/` | Trust mode in one minute, and a prompt for the writer |
@@ -199,12 +203,12 @@ Prior art and what AMC adds are listed in section 13 of the spec.
 
 ## Status
 
-v3.0 replaces approval as the default with automatic trust: save at once, rank the sender, show conflicts, undo. It was tested against Databricks agent memory ([RESULTS.md](RESULTS.md)). v2.0 added one gate for every change (`write`), a quote with each change that a script checks against the note, and three layers of approval: automatic, one person, two people. On the benchmark's 600-note timeline it kept every rule right (61 of 61) with the gate answering in about 50 ms, and 97% of the notes needed no person. v1.2 added dates in facts, the as-of view,
+v3.0 replaces approval as the default with automatic trust: save at once, rank the sender, show conflicts, undo. v2.0 added one gate for every change (`write`), a quote with each change that a script checks against the note, and three layers of approval: automatic, one person, two people. On the benchmark's 600-note timeline it kept every rule right (61 of 61) with the gate answering in about 50 ms, and 97% of the notes needed no person. v1.2 added dates in facts, the as-of view,
 key lookup, a compact archive with a snapshot every 25 versions, rebuild of any version, and roll-up modes (spec section 7.1). The benchmark (growing folder versus AMC: tokens, cost, accuracy, past-date answers) is done. It is at [icm-databricks-benchmark](https://github.com/blanskiy/icm-databricks-benchmark). It runs on Azure Databricks, but AMC does not need it.
 
 Roll-up cost: on the benchmark's 600-note timeline, 60 roll-ups cost $1.51 with Sonnet 5.5 one at a time. Sent through the Message Batches API they cost half and finished about 5x faster. With Haiku 5.5 in one batch they cost $0.06, about 25x less, and 58 of 60 passed verify on the single try (the other two go back for a retry). Batch is for many independent roll-ups, such as many folders overnight or a backfill. One folder's roll-ups still run in order.
 
-The white paper is a preprint on Zenodo. Version 3.0.0 describes AMC 3.0 and the three tests against Databricks agent memory: [Agent Memory Checkpoints: Verified, Source-Ranked Memory for File-Based AI Agents](https://doi.org/10.5281/zenodo.25437239).
+The white paper is a preprint on Zenodo. It describes AMC 3.0: [Agent Memory Checkpoints: Verified, Source-Ranked Memory for File-Based AI Agents](https://doi.org/10.5281/zenodo.25437239).
 
 ## Contributing
 
